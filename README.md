@@ -2,6 +2,8 @@
 
 API de gestion de tâches utilisée comme fil rouge du module **CI/CD – M1** (Mastère DevOps, Sup de Vinci 2026-2027).
 
+![CI](https://github.com/skyx95100-pixel/vincitasks/actions/workflows/ci.yml/badge.svg)
+
 ## Lancer en local
 
 ```bash
