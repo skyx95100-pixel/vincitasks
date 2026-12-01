@@ -20,6 +20,15 @@ jobs:
   image:
     runs-on: ubuntu-latest
 
+    # Sorties du job : c'est ainsi qu'on passe des valeurs aux jobs suivants
+    # (lues avec needs.image.outputs.<nom>)
+    # - version : version de l'application (ex : sha-abc1234 ou 1.0.0)
+    # - image   : référence immuable ghcr.io/<depot-en-minuscules>@<digest>
+    #             (un digest identifie le contenu exact de l'image, un tag peut bouger)
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      image: ${{ steps.ref.outputs.image }}
+
     # Principe du moindre privilège : uniquement ce dont le job a besoin
     # Step 1) contents: read   -> lire le code (checkout)
     # Step 2) packages: write  -> pousser l'image sur ghcr.io
@@ -61,7 +70,9 @@ jobs:
       #         - cache-from    : on relit le cache de build du run précédent (cache GitHub Actions)
       #         - cache-to      : on sauvegarde le cache, mode=max garde aussi les
       #                           couches intermédiaires (ex : l'étage "build" pip install)
+      #         - id: build     -> permet de lire steps.build.outputs.digest à l'étape 6
       - name: Build et push
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -72,3 +83,114 @@ jobs:
             APP_VERSION=${{ steps.meta.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # Step 6) on construit la référence immuable de l'image : <depot>@<digest>
+      #         - digest : sha256 calculé par build-push-action (steps.build.outputs.digest)
+      #         - ${GITHUB_REPOSITORY,,} : met le nom du dépôt en minuscules (GHCR l'exige)
+      #         - ">> $GITHUB_OUTPUT" : c'est ce qui alimente outputs.image du job
+      - name: Référence immuable de l'image
+        id: ref
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: echo "image=${REGISTRY}/${GITHUB_REPOSITORY,,}@${DIGEST}" >> "$GITHUB_OUTPUT"
+
+  # ---------------------------------------------------------------------------
+  # Job 2 : déploiement en RECETTE (automatique, dès que l'image est publiée)
+  # Le "déploiement" se fait sur le runner GitHub : on lance le conteneur puis
+  # on le teste (pas de vrai serveur dans ce TP).
+  # ---------------------------------------------------------------------------
+  deploy-recette:
+    # Step 1) needs : attend la fin du job "image" et permet de lire ses sorties
+    needs: image
+    runs-on: ubuntu-latest
+
+    # Step 2) environment : rattache le job à l'environnement "recette" créé dans
+    #         Settings > Environments (règles de branches, historique des déploiements)
+    environment: recette
+
+    # Step 3) permissions minimales : on ne fait que LIRE l'image (pas de push)
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      # Step 4) on récupère le code : on a besoin du dossier scripts/
+      - uses: actions/checkout@v4
+
+      # Step 5) on se connecte à ghcr.io pour pouvoir tirer l'image
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Step 6) on déploie PAR DIGEST (needs.image.outputs.image = <depot>@sha256:...)
+      #         -> on est sûr de lancer exactement l'image construite par ce pipeline,
+      #         même si quelqu'un repousse un tag identique entre-temps.
+      #         "bash scripts/..." : le droit d'exécution n'est pas conservé par Git
+      #         sous Windows, donc on appelle bash explicitement.
+      - name: Déploiement
+        run: bash scripts/deploy.sh recette "${{ needs.image.outputs.image }}"
+
+      # Step 7) test de fumée : on appelle /health et on vérifie que la version
+      #         renvoyée est bien celle attendue (needs.image.outputs.version)
+      - name: Test de fumée
+        run: bash scripts/smoke-test.sh "${{ needs.image.outputs.version }}"
+
+  # ---------------------------------------------------------------------------
+  # Job 3 : déploiement en PRODUCTION (après approbation manuelle)
+  # ---------------------------------------------------------------------------
+  deploy-production:
+    # Step 1) needs : on attend l'image ET le succès de la recette
+    #         (si la recette échoue, la production n'est jamais proposée)
+    needs: [image, deploy-recette]
+    runs-on: ubuntu-latest
+
+    # Step 2) environment "production" : GitHub met le job en pause jusqu'à ce que
+    #         le reviewer obligatoire (atu0601) approuve. Prevent self-review
+    #         empêche l'auteur de s'approuver lui-même.
+    environment: production
+
+    # Step 3) permissions minimales : lecture seule, comme en recette
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      # Step 4) code (scripts/) puis connexion à ghcr.io, comme en recette
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Step 5) même procédure qu'en recette : déploiement par digest,
+      #         puis test de fumée sur la version attendue
+      - name: Déploiement
+        run: bash scripts/deploy.sh production "${{ needs.image.outputs.image }}"
+
+      - name: Test de fumée
+        run: bash scripts/smoke-test.sh "${{ needs.image.outputs.version }}"
+
+      # Step 6) résumé de déploiement : écrit dans $GITHUB_STEP_SUMMARY, il s'affiche
+      #         sur la page du run (traçabilité : quoi, quelle version, quel commit,
+      #         qui). Les valeurs passent par env: plutôt que d'être collées dans
+      #         le script (plus sûr contre l'injection).
+      - name: Résumé de déploiement
+        env:
+          IMAGE: ${{ needs.image.outputs.image }}
+          VERSION: ${{ needs.image.outputs.version }}
+          COMMIT: ${{ github.sha }}
+          AUTHOR: ${{ github.actor }}
+        run: |
+          {
+            echo "## Déploiement en production"
+            echo "| Champ | Valeur |"
+            echo "|---|---|"
+            echo "| Image | \`${IMAGE}\` |"
+            echo "| Version | ${VERSION} |"
+            echo "| Commit | ${COMMIT} |"
+            echo "| Auteur | ${AUTHOR} |"
+          } >> "$GITHUB_STEP_SUMMARY"
