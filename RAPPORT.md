@@ -17,6 +17,8 @@ Groupe 3 : Nicolas P; Nicolas C; Antoine
 - Preuve du refus de push direct (capture) :
   - Voir l'image dans ../preuves/tp1a-refus-de-push-direct-sur-main.png ![tp1a-refus-de-push-direct-sur-main]("..\preuves\tp1a-refus-de-push-direct-sur-main.png")
 - Durée du pipeline avant / après cache : 
+    - Durée totale de la pipeline : 11s
+    - Durée d'installation de pip install : 3s
 - Difficultés rencontrées : j'ai mis du temps avant de tilter qu'il fallais activer le "Enforcement status"
 
 ## Jour 2 – Build, versionnement et déploiement continu

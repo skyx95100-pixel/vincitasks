@@ -1,0 +1,74 @@
+name: CD
+
+# Déclencheurs
+# Step 1) push sur la branche main : on publie l'image taguée avec le SHA du commit
+# Step 2) push d'un tag git vX.Y.Z (git tag v1.2.3 && git push --tags) : on publie aussi
+#         l'image taguée en SemVer (1.2.3)
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+
+# Variables communes à tout le workflow
+# Step 1) REGISTRY : on utilise la registry GitHub (GHCR) : ghcr.io
+# Step 2) IMAGE_NAME : nom de l'image = <owner>/<repo> (github.repository)
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+
+    # Principe du moindre privilège : uniquement ce dont le job a besoin
+    # Step 1) contents: read   -> lire le code (checkout)
+    # Step 2) packages: write  -> pousser l'image sur ghcr.io
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      # Step 1) on récupère le code du dépôt (Dockerfile, app/, wsgi.py, ...)
+      - uses: actions/checkout@v4
+
+      # Step 2) on installe Buildx : indispensable pour le cache de build (type=gha)
+      - uses: docker/setup-buildx-action@v3
+
+      # Step 3) on se connecte à ghcr.io
+      #         - username : l'utilisateur qui a déclenché le workflow
+      #         - password : le GITHUB_TOKEN fourni automatiquement (pas de secret à créer)
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Step 4) on calcule les tags (et labels) de l'image, résultat lu via l'id "meta"
+      #         - type=sha                     -> sha-abc1234 (à chaque push)
+      #         - type=semver,pattern={{version}} -> 1.2.3 (uniquement sur un tag v1.2.3)
+      - name: Calcul des tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=sha
+            type=semver,pattern={{version}}
+
+      # Step 5) on construit et on pousse l'image
+      #         - tags / labels : ceux calculés à l'étape 4
+      #         - build-args    : APP_VERSION remplace l'ARG du Dockerfile (0.1.0 par défaut)
+      #         - cache-from    : on relit le cache de build du run précédent (cache GitHub Actions)
+      #         - cache-to      : on sauvegarde le cache, mode=max garde aussi les
+      #                           couches intermédiaires (ex : l'étage "build" pip install)
+      - name: Build et push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            APP_VERSION=${{ steps.meta.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
