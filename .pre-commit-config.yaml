@@ -1,0 +1,8 @@
+# Hooks lancés automatiquement à chaque "git commit" (après "pre-commit install").
+# gitleaks analyse les fichiers ajoutés au commit (staged) : si un secret est
+# trouvé, le commit est refusé AVANT de quitter le poste du développeur.
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.0
+    hooks:
+      - id: gitleaks

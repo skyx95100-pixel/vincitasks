@@ -1,0 +1,11 @@
+# Secrets RÉVOQUÉS : ils restent dans l'historique Git (pas de réécriture,
+# voir RAPPORT.md TP3A étape 2) mais ne donnent plus aucun accès.
+# Format : <commit>:<fichier>:<règle>:<ligne> (champ "Fingerprint" de gitleaks)
+
+# Clé privée SSH commitée par erreur au Jour 1. Révoquée le 2026-12-02
+# (retirée de GitHub et des serveurs, fichier supprimé du dépôt).
+c451a5a9a04777acb07c6159e79f0d8a0d279b94:github:private-key:1
+
+# STORAGE_SECRET_ACCESS_KEY écrite en dur dans app/config.py. Révoquée le 2026-12-02
+# (clé désactivée, nouvelle clé rangée dans les secrets de l'environnement production).
+d4426c06d5fd7f4169555977c07fe8a9a9d0d34e:app/config.py:generic-api-key:10
