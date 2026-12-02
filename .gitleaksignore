@@ -9,3 +9,11 @@ c451a5a9a04777acb07c6159e79f0d8a0d279b94:github:private-key:1
 # STORAGE_SECRET_ACCESS_KEY écrite en dur dans app/config.py. Révoquée le 2026-12-02
 # (clé désactivée, nouvelle clé rangée dans les secrets de l'environnement production).
 d4426c06d5fd7f4169555977c07fe8a9a9d0d34e:app/config.py:generic-api-key:10
+
+# STORAGE_ACCESS_KEY_ID (identifiant de la même clé de stockage) écrit en dur dans
+# app/config.py. Révoqué le 2026-12-02 avec la clé secrète ci-dessus.
+d4426c06d5fd7f4169555977c07fe8a9a9d0d34e:app/config.py:aws-access-token:9
+
+# Même identifiant révoqué, recopié par erreur dans RAPPORT.md (étape 2).
+# Retiré du rapport le 2026-12-02 ; il n'est plus valide.
+c957b90cbfeb33d7c883918170bf284fd3a2e4c2:RAPPORT.md:aws-access-token:323

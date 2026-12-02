@@ -269,7 +269,7 @@ Secrets présents dans le code mais **non détectés** par gitleaks :
 | Fichier et ligne | Valeur | Pourquoi gitleaks ne le voit pas |
 | --- | --- | --- |
 | `app/config.py` l. 8 | `SECRET_KEY` | La valeur est faite de mots lisibles (`vinci-super-secret-key-2026`) : pas assez « aléatoire » pour la règle générique, qui filtre ce genre de texte pour éviter les faux positifs. C'est pourtant un vrai secret : il sert à signer les sessions Flask. |
-| `app/config.py` l. 9 | `STORAGE_ACCESS_KEY_ID` | La règle AWS attend `AKIA` suivi de 16 caractères parmi `A-Z` et `2-7`. Ici la valeur contient `0` et `1`, donc elle ne correspond pas au format. Seule, cette valeur est un identifiant (pas un secret), mais associée à la clé secrète de la ligne 10, elle donne un accès complet. |
+| `app/config.py` l. 9 | `STORAGE_ACCESS_KEY_ID` | La règle AWS attend `AKIA` suivi de 16 caractères parmi `A-Z` et `2-7`. Ici la valeur contient `0` et `1`, donc elle ne correspond pas au format. Seule, cette valeur est un identifiant (pas un secret), mais associée à la clé secrète de la ligne 10, elle donne un accès complet. **Attention, ça dépend de la version** : gitleaks 8.24.3 (utilisée par défaut en CI) le détecte (règle `aws-access-token`), la 8.30.0 non (voir étape 4). |
 
 **Comparaison avec bandit** (`bandit -r app wsgi.py`) – alertes `B105` (mot de passe en dur) :
 
@@ -320,7 +320,7 @@ Principe : **d'abord rendre le secret inutilisable, ensuite nettoyer.** Supprime
 - le **DPO** s'il y a eu un accès à des données personnelles : la CNIL doit alors être notifiée sous 72 h (RGPD).
 
 **Comment vérifier qu'aucun usage frauduleux n'a eu lieu :**
-- **Clé de stockage** : consulter les journaux d'accès du fournisseur (équivalent d'AWS CloudTrail), filtrés sur l'ID de clé `AKIAZ7VINCITASKS0001`. On cherche des adresses IP inconnues, des heures anormales, des téléchargements ou suppressions de fichiers, la création de nouvelles clés ou de nouvelles ressources (minage de cryptomonnaie, par exemple), et une hausse de la facture.
+- **Clé de stockage** : consulter les journaux d'accès du fournisseur (équivalent d'AWS CloudTrail), filtrés sur l'ID de la clé exposée (`STORAGE_ACCESS_KEY_ID`). On cherche des adresses IP inconnues, des heures anormales, des téléchargements ou suppressions de fichiers, la création de nouvelles clés ou de nouvelles ressources (minage de cryptomonnaie, par exemple), et une hausse de la facture.
 - **Clé SSH** : sur GitHub, la page des clés SSH / Deploy keys affiche la date de dernière utilisation ; le journal de sécurité du compte (Settings › Security log) liste les push et les connexions. Sur les serveurs : journaux de connexion SSH (`journalctl -u sshd`, `last`).
 - **`SECRET_KEY`** : avec cette clé, on peut fabriquer de faux cookies de session Flask et se faire passer pour n'importe quel utilisateur. Le changement de clé invalide toutes les sessions. On cherche dans les journaux de l'application des actions inhabituelles (modifications ou suppressions massives de tâches, accès depuis des IP inconnues).
 - **Dépôt GitHub** : vérifier les forks et les clones récents (onglet Insights › Traffic) pour savoir qui a pu récupérer le code.
@@ -430,7 +430,21 @@ L'idée : bloquer les secrets **à deux endroits**. Sur le poste du développeur
    - J'ai aussi **supprimé du dépôt** les fichiers `github` et `github.pub` (la clé SSH du Jour 1) : ils étaient encore présents dans la dernière version.
    - Vérification en local : `gitleaks git` → **no leaks found**.
 
-   <!-- TODO capture : run "Security" lancé à la main (workflow_dispatch) vert -->
+   **Ce qui s'est passé en vrai :** le 1er lancement manuel (`workflow_dispatch`) a **échoué**, mais pas pour les 2 fuites déjà ignorées (le log montre `skipping finding: fingerprint …` pour elles). Il a trouvé **2 fuites que gitleaks ne voyait pas en local**, toutes les deux de la règle `aws-access-token` :
+   - `app/config.py` l. 9 (commit `d4426c0`) : l'identifiant `STORAGE_ACCESS_KEY_ID` ;
+   - `RAPPORT.md` l. 323 (commit `c957b90`) : **le même identifiant, que j'avais recopié dans le rapport** à l'étape 2 (en expliquant comment filtrer les journaux). Une erreur classique : on documente un incident et on recopie la valeur fuitée dans la doc.
+
+   ![tp3a-etape4-scan-historique-echec](preuves/tp3a-etape4-scan-historique-echec.png)
+
+   **Pourquoi la CI trouve plus de choses qu'en local ?** Le log indique `gitleaks version: 8.24.3` : sans réglage, gitleaks-action utilise sa propre version, plus ancienne que la mienne (8.30.0). Dans la 8.24.3, la règle AWS accepte n'importe quel chiffre après `AKIA` ; dans la 8.30.0 elle n'accepte que le format réel des clés AWS (`A-Z` et `2-7`), donc notre identifiant (qui contient `0` et `1`) passe à travers. **Même outil, versions différentes, résultats différents.**
+
+   Corrections (PR suivante) :
+   - identifiant retiré de `RAPPORT.md` (remplacé par le nom de la variable) ;
+   - les 2 empreintes `aws-access-token` ajoutées au `.gitleaksignore` (l'identifiant est révoqué avec la clé secrète) ;
+   - `GITLEAKS_VERSION: 8.30.0` dans `security.yml` : **la même version partout** (poste, pre-commit, CI), pour que les résultats soient reproductibles ;
+   - vérifié en local avec les **deux** versions (binaire 8.30.0 et image Docker `zricethezav/gitleaks:v8.24.3`) : **no leaks found**.
+
+   <!-- TODO capture : nouveau lancement manuel de "Security" sur main, vert -->
 
 3. O **`.pre-commit-config.yaml`** avec le hook officiel gitleaks (version `v8.30.0`, la même qu'en local), puis `pre-commit install` (ça crée `.git/hooks/pre-commit`).
    - Test : un fichier contenant un faux jeton `ghp_` suivi de 36 caractères, ajouté avec `git add`, puis `git commit` → **commit refusé** :
@@ -449,7 +463,7 @@ L'idée : bloquer les secrets **à deux endroits**. Sur le poste du développeur
    - Secret scanning : GitHub analyse le dépôt et alerte s'il reconnaît un vrai jeton (GitHub, AWS…).
    - Push protection : GitHub **refuse le push** s'il contient un jeton connu. C'est une 3e barrière, côté serveur, qu'on ne peut pas contourner avec `--no-verify`.
 
-   <!-- TODO capture : Settings › Advanced Security avec Secret Protection + Push protection activés -->
+   ![tp3a-etape4-secret-protection](preuves/tp3a-etape4-secret-protection.png)
 
 **Bilan : 3 barrières contre les secrets**
 
