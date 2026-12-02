@@ -31,6 +31,10 @@ jobs:
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # même version de gitleaks qu'en local et dans le hook pre-commit :
+          # sans ça, l'action prend une version par défaut (8.24.3) dont les
+          # règles diffèrent, et les résultats ne sont pas les mêmes partout
+          GITLEAKS_VERSION: 8.30.0
           # pas de commentaire automatique sur la PR : évite de donner
           # pull-requests: write au job (le résultat reste visible dans le run)
           GITLEAKS_ENABLE_COMMENTS: false
