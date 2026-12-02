@@ -349,7 +349,8 @@ Le chemin d'un secret : `Settings › Environments › production` → `env:` du
    ```
    Les anciennes valeurs ne sont **pas** gardées en commentaire : un commentaire est poussé sur GitHub comme le reste du code, et gitleaks le détecterait.
 2. O **Secrets d'environnement GitHub** : `SECRET_KEY`, `STORAGE_ACCESS_KEY_ID` et `STORAGE_SECRET_ACCESS_KEY` ajoutés dans `Settings › Environments › production › Add environment secret`. Ce sont des secrets **d'environnement** (pas de dépôt) : seuls les jobs qui ont `environment: production` peuvent les lire, donc **après l'approbation** du binôme.
-   <!-- TODO capture : liste des 3 secrets dans l'environnement production -->
+   ![tp3a-etape3-secrets-environnement](preuves/tp3a-etape3-secrets-environnement.png)
+   En faisant la capture, j'ai vu que **« Allow administrators to bypass configured protection rules » était coché** : en tant qu'admin du dépôt, j'aurais pu déployer en production sans l'approbation de mon binôme, ce qui annulait « Prevent self-review » et contredisait R2. Je l'ai décoché. Vérifié avec l'API GitHub : `can_admins_bypass: false`, `prevent_self_review: true`, reviewer obligatoire `atu0601`.
 3. O **`.github/workflows/cd.yml`** (job `deploy-production`) et **`.github/workflows/rollback.yml`** : l'étape « Déploiement » reçoit les secrets par `env:` :
    ```yaml
    - name: Déploiement
@@ -380,10 +381,26 @@ Le chemin d'un secret : `Settings › Environments › production` → `env:` du
 
    Attention : `gitleaks git` (tout l'historique) trouve toujours les 2 fuites de l'étape 1, car les anciens commits contiennent encore les secrets. C'est le point traité à l'étape 4 (`.gitleaksignore`).
 
-<!-- TODO après la PR :
-- numéro de la PR + CI verte
-- run CD après fusion : capture de l'étape "Déploiement" de deploy-production avec les secrets affichés en *** dans env
-- test de fumée OK
--->
+6. O **PR #17** (`feat/externaliser-secrets`) : CI verte, fusionnée dans `main`. Le run CD qui suit (commit `ffa3543`) s'est déroulé ainsi :
+
+   | Job | Résultat | Remarque |
+   | --- | --- | --- |
+   | `image` | OK (28 s) | image `sha-ffa3543` publiée |
+   | `deploy-recette` | OK (11 s) | pas de secrets en recette : le conteneur démarre quand même, test de fumée OK |
+   | `deploy-production` | OK (13 s) | lancé après l'**approbation de `atu0601`** (13:28) |
+   | `release` | ignoré | normal : ce n'est pas un tag `v*` |
+
+   - Recette, test de fumée OK avec le nouveau `deploy.sh` :
+     ![tp3a-etape3-recette-smoke-ok](preuves/tp3a-etape3-recette-smoke-ok.png)
+   - Production : dans les logs de l'étape « Déploiement », les 3 secrets sont bien transmis, et **GitHub les masque automatiquement** :
+     ```
+     SECRET_KEY: ***
+     STORAGE_ACCESS_KEY_ID: ***
+     STORAGE_SECRET_ACCESS_KEY: ***
+     ```
+     Puis le test de fumée passe : `{"status":"ok","version":"sha-ffa3543"}`, `Test de fumée OK (version sha-ffa3543)`.
+     ![tp3a-etape3-production-deploiement](preuves/tp3a-etape3-production-deploiement.png)
+
+**Bilan de l'étape 3 :** le code ne contient plus de secret (R1 pour le code actuel), les secrets sont rangés dans un coffre et lisibles seulement par le job de production approuvé (R7), et ils n'apparaissent jamais en clair dans les logs. Reste à traiter : les anciens secrets sont toujours dans l'**historique** Git, ce qui fait l'objet de l'étape 4.
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
