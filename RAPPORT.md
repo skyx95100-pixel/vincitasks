@@ -121,8 +121,8 @@ Ce que j'ai ajouté dans `cd.yml` (job `release`) :
 
 Sous-étapes pour publier v1.1.0 :
 1. O Attendre que la CI de la PR #13 passe, puis la fusionner.
-2. X Se mettre à jour : `git switch main && git pull`
-3. X Créer et pousser le tag :
+2. O Se mettre à jour : `git switch main && git pull`
+3. O Créer et pousser le tag :
    ```bash
    git tag -a v1.1.0 -m "Ajout du champ priorité"
    git push origin v1.1.0
