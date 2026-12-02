@@ -194,3 +194,33 @@ jobs:
             echo "| Commit | ${COMMIT} |"
             echo "| Auteur | ${AUTHOR} |"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  # Job 4 : RELEASE GitHub (uniquement sur un tag vX.Y.Z, après la production)
+  # ---------------------------------------------------------------------------
+  release:
+    # Step 1) needs : la release n'est créée que si la production a réussi
+    needs: deploy-production
+
+    # Step 2) if : ce job est ignoré sur un simple push dans main,
+    #         il ne tourne que pour les tags qui commencent par "v"
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    # Step 3) permissions : contents: write est nécessaire pour créer la release
+    #         (c'est le seul job qui a le droit d'écrire dans le dépôt)
+    permissions:
+      contents: write
+
+    steps:
+      # Step 4) checkout : la commande "gh" a besoin de connaître le dépôt
+      - uses: actions/checkout@v4
+
+      # Step 5) création de la release
+      #         - $GITHUB_REF_NAME   : nom du tag (ex : v1.1.0)
+      #         - --generate-notes   : GitHub écrit les notes à partir des PR fusionnées
+      #         - --verify-tag       : refuse de créer la release si le tag n'existe pas
+      #         - GH_TOKEN           : jeton fourni automatiquement, utilisé par "gh"
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
