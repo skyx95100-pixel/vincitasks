@@ -226,4 +226,164 @@ Autres pistes possibles : garder l'image précédente déjà téléchargée sur 
 
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
+### TP 3A – Chasse aux secrets et durcissement
+
+**Étape 1 – Inventaire des secrets**
+
+Outils installés : `gitleaks` 8.30.0 (paquet Fedora, `sudo dnf install gitleaks`) et `bandit`, `pip-audit`, `pre-commit` (dans le `.venv`).
+
+> Remarque : la commande Docker du sujet (`docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest git /repo -v`) a renvoyé `fatal: not a git repository` et « 0 commits scanned ». Sur Fedora, SELinux empêche le conteneur de lire le dossier monté (il faudrait ajouter `:Z` au volume : `-v "$PWD:/repo:Z"`). J'ai donc utilisé le binaire installé en local.
+
+Commande lancée à la racine du dépôt (`--redact` masque les secrets dans la sortie, pour ne pas les recopier dans le rapport) :
+
+```bash
+gitleaks git -v --redact
+```
+
+Résultat : **27 commits analysés, 2 fuites trouvées.**
+
+```
+RuleID:      private-key
+File:        github
+Line:        1
+Commit:      c451a5a9a04777acb07c6159e79f0d8a0d279b94
+Fingerprint: c451a5a9a04777acb07c6159e79f0d8a0d279b94:github:private-key:1
+
+RuleID:      generic-api-key
+File:        app/config.py
+Line:        10
+Commit:      d4426c06d5fd7f4169555977c07fe8a9a9d0d34e
+Fingerprint: d4426c06d5fd7f4169555977c07fe8a9a9d0d34e:app/config.py:generic-api-key:10
+
+INF 27 commits scanned.
+WRN leaks found: 2
+```
+
+| Fichier et ligne | Règle gitleaks | Vrai secret ou faux positif ? | Justification |
+| --- | --- | --- | --- |
+| `github` l. 1 (commit `c451a5a`) | `private-key` | **Vrai secret** | C'est une vraie clé privée SSH (`-----BEGIN OPENSSH PRIVATE KEY-----`), générée par erreur dans le dossier du dépôt au Jour 1 et commitée avec `github.pub`. Toute personne qui lit le dépôt peut l'utiliser là où la clé publique est autorisée. |
+| `app/config.py` l. 10 (commit `d4426c0`) | `generic-api-key` | **Vrai secret** | `STORAGE_SECRET_ACCESS_KEY` : clé secrète de stockage écrite en dur, longue et aléatoire (entropie 5,1). Valeur fictive du TP, mais le nom et le format sont ceux d'une vraie clé : on la traite comme réelle. |
+
+Secrets présents dans le code mais **non détectés** par gitleaks :
+
+| Fichier et ligne | Valeur | Pourquoi gitleaks ne le voit pas |
+| --- | --- | --- |
+| `app/config.py` l. 8 | `SECRET_KEY` | La valeur est faite de mots lisibles (`vinci-super-secret-key-2026`) : pas assez « aléatoire » pour la règle générique, qui filtre ce genre de texte pour éviter les faux positifs. C'est pourtant un vrai secret : il sert à signer les sessions Flask. |
+| `app/config.py` l. 9 | `STORAGE_ACCESS_KEY_ID` | La règle AWS attend `AKIA` suivi de 16 caractères parmi `A-Z` et `2-7`. Ici la valeur contient `0` et `1`, donc elle ne correspond pas au format. Seule, cette valeur est un identifiant (pas un secret), mais associée à la clé secrète de la ligne 10, elle donne un accès complet. |
+
+**Comparaison avec bandit** (`bandit -r app wsgi.py`) – alertes `B105` (mot de passe en dur) :
+
+| Fichier et ligne | Alerte bandit | Trouvé par gitleaks ? |
+| --- | --- | --- |
+| `app/config.py` l. 8 (`SECRET_KEY`) | B105, sévérité Low | Non |
+| `app/config.py` l. 10 (`STORAGE_SECRET_ACCESS_KEY`) | B105, sévérité Low | Oui |
+| `app/config.py` l. 9 (`STORAGE_ACCESS_KEY_ID`) | aucune | Non |
+| `github` (clé privée SSH) | aucune | Oui |
+
+**Les deux outils ne trouvent pas les mêmes choses**, parce qu'ils ne cherchent pas de la même façon :
+
+- **bandit** analyse uniquement le **code Python actuel** des fichiers qu'on lui donne. La règle B105 regarde le **nom de la variable** : si une chaîne est affectée à un nom contenant `secret`, `password`, `token`… il lève une alerte. Il trouve donc `SECRET_KEY` (même si la valeur est simple), mais pas `STORAGE_ACCESS_KEY_ID`, et il ne voit pas le fichier `github` (ce n'est pas du Python, et il n'est pas dans `app/`).
+- **gitleaks** analyse **tous les fichiers de tout l'historique Git** (27 commits). Il cherche des **formats connus** (clé privée, clé AWS, jeton GitHub…) et des valeurs **aléatoires** (entropie). Il trouve la clé SSH et la clé secrète, mais pas `SECRET_KEY` (valeur trop lisible).
+- Point important : gitleaks trouverait encore ces secrets même après les avoir supprimés du code, car ils restent dans l'historique. bandit, lui, ne les verrait plus.
+
+Conclusion : les deux outils sont **complémentaires**. Aucun des deux seul ne trouve les 4 secrets de `config.py` + la clé SSH.
+
+Les autres alertes bandit ne sont pas des secrets mais des failles de code, à traiter dans la suite du TP :
+
+| Alerte | Fichier et ligne | Problème |
+| --- | --- | --- |
+| B104 (Medium) | `wsgi.py` l. 6 | `app.run(host="0.0.0.0", debug=True)` : écoute sur toutes les interfaces, avec le mode debug activé. |
+| B608 (Medium) | `app/routes.py` l. 70 | Requête SQL construite par concaténation avec `q` : injection SQL possible. |
+| B506 (Medium) | `app/routes.py` l. 78 | `yaml.load(..., Loader=yaml.Loader)` sur des données envoyées par l'utilisateur : peut créer des objets Python arbitraires. Il faut utiliser `yaml.safe_load()`. |
+
+Total bandit : 5 alertes (2 Low, 3 Medium, 0 High) sur 111 lignes de code.
+
+**Étape 2 – Procédure de remédiation**
+
+Hypothèse : les secrets trouvés à l'étape 1 sont réels (clé privée SSH `github`, `SECRET_KEY`, `STORAGE_ACCESS_KEY_ID` + `STORAGE_SECRET_ACCESS_KEY`). Le dépôt est sur GitHub : il faut considérer qu'ils ont **déjà été copiés**. Des robots parcourent GitHub en permanence pour récupérer ce type de clé, souvent quelques minutes après le push.
+
+Principe : **d'abord rendre le secret inutilisable, ensuite nettoyer.** Supprimer le secret du code ne protège de rien tant qu'il fonctionne encore.
+
+| Ordre | Action | Pourquoi à ce moment-là |
+| --- | --- | --- |
+| 1 | **Prévenir** le RSSI et l'équipe, et ouvrir un ticket d'incident (heure de découverte, secrets concernés, commits). | La PSSI (R1) impose une révocation **sous 24 h** : le délai part de la découverte et doit être tracé. |
+| 2 | **Révoquer / remplacer chaque secret** : désactiver la clé de stockage et en créer une nouvelle, retirer la clé SSH de GitHub (SSH keys / Deploy keys) et des serveurs (`authorized_keys`), générer une nouvelle `SECRET_KEY`. | C'est la seule action qui bloque vraiment un attaquant. Elle passe avant tout le reste. |
+| 3 | **Mettre les nouveaux secrets dans un coffre** (ici : secrets d'environnement GitHub), jamais dans le code, puis redéployer. | Respecte R7. L'application doit continuer de tourner avec les nouvelles valeurs. |
+| 4 | **Vérifier qu'il n'y a pas eu d'usage frauduleux** (détail ci-dessous), sur la période entre le 1er commit du secret et sa révocation. | On sait alors si c'est une simple fuite ou une vraie compromission. |
+| 5 | **Retirer les secrets du code** (`os.environ.get(...)`, étape 3) et **ajouter les protections** : gitleaks en CI et en pre-commit, push protection GitHub (étape 4). | On corrige la cause pour que ça ne se reproduise pas. |
+| 6 | **Décider pour l'historique Git** (voir plus bas) et **clôturer l'incident** : rapport au RSSI avec chronologie, impact et actions. | La preuve est conservée (R10). |
+
+**Qui prévenir :**
+- le **RSSI** : obligatoire d'après la PSSI ; c'est lui qui valide une éventuelle dérogation (R8) ;
+- l'**équipe** (mon binôme `atu0601`, Nicolas C, Antoine) : ils doivent mettre à jour leurs secrets locaux et ne pas réutiliser les anciennes valeurs ;
+- le **responsable du compte de stockage** (ou le support du fournisseur) pour la révocation et l'accès aux journaux ;
+- le **DPO** s'il y a eu un accès à des données personnelles : la CNIL doit alors être notifiée sous 72 h (RGPD).
+
+**Comment vérifier qu'aucun usage frauduleux n'a eu lieu :**
+- **Clé de stockage** : consulter les journaux d'accès du fournisseur (équivalent d'AWS CloudTrail), filtrés sur l'ID de clé `AKIAZ7VINCITASKS0001`. On cherche des adresses IP inconnues, des heures anormales, des téléchargements ou suppressions de fichiers, la création de nouvelles clés ou de nouvelles ressources (minage de cryptomonnaie, par exemple), et une hausse de la facture.
+- **Clé SSH** : sur GitHub, la page des clés SSH / Deploy keys affiche la date de dernière utilisation ; le journal de sécurité du compte (Settings › Security log) liste les push et les connexions. Sur les serveurs : journaux de connexion SSH (`journalctl -u sshd`, `last`).
+- **`SECRET_KEY`** : avec cette clé, on peut fabriquer de faux cookies de session Flask et se faire passer pour n'importe quel utilisateur. Le changement de clé invalide toutes les sessions. On cherche dans les journaux de l'application des actions inhabituelles (modifications ou suppressions massives de tâches, accès depuis des IP inconnues).
+- **Dépôt GitHub** : vérifier les forks et les clones récents (onglet Insights › Traffic) pour savoir qui a pu récupérer le code.
+
+**Faut-il réécrire l'historique Git ?** (`git filter-repo` ou BFG pour supprimer les fichiers/valeurs de tous les commits, puis `git push --force`)
+
+| | |
+| --- | --- |
+| **Avantages** | Les secrets n'apparaissent plus dans les nouveaux clones ni dans l'historique, ce qui correspond à la lettre de R1 (« ni dans l'historique »). gitleaks arrête de les signaler, sans avoir besoin de `.gitleaksignore`. Moins de risque si un secret a été oublié lors de la révocation. |
+| **Risques** | Tous les identifiants de commit (SHA) changent à partir du premier commit modifié. Il faut désactiver temporairement la protection de `main` pour forcer le push (justement ce qu'on a interdit au Jour 1). Les clones de l'équipe et les PR ouvertes ne correspondent plus. Les tags `v1.0.0` / `v1.1.0` et les images `sha-xxxxxxx` sur GHCR pointent vers des commits qui n'existent plus : on perd la **traçabilité** entre image et code. |
+| **Ce que ça ne résout pas** | Le secret **a déjà fuité** : il reste dans les clones et forks existants, dans les caches de GitHub (les anciens commits restent accessibles par leur SHA tant que GitHub ne les a pas purgés, ce qui demande de contacter le support), et chez quiconque l'a déjà copié. Réécrire l'historique ne révoque rien : **seule la révocation protège.** |
+
+**Décision de l'équipe :** on révoque tous les secrets (obligatoire) mais on **ne réécrit pas l'historique**. Une fois révoqués, les anciens secrets ne valent plus rien, et la réécriture casserait la traçabilité de nos versions publiées pour un gain de sécurité nul. Les secrets révoqués sont listés dans `.gitleaksignore` avec leur date de révocation (étape 4). Comme R1 interdit les secrets dans l'historique, cet écart est présenté au RSSI comme une **dérogation justifiée** (R8). On réécrirait l'historique seulement si un secret **ne pouvait pas être révoqué** (par exemple une clé fournie par un partenaire qu'on ne contrôle pas).
+
+**Étape 3 – Externaliser les secrets**
+
+L'idée : le code ne contient plus aucune valeur secrète. Les secrets sont rangés dans GitHub (un coffre, R7) et arrivent dans le conteneur **au moment du déploiement**, par des variables d'environnement.
+
+Le chemin d'un secret : `Settings › Environments › production` → `env:` du job → `scripts/deploy.sh` → `docker run -e` → `os.environ` dans `app/config.py`.
+
+1. O **`app/config.py`** : les 3 valeurs en dur sont remplacées par `os.environ.get("NOM", "")` :
+   ```python
+   SECRET_KEY = os.environ.get("SECRET_KEY", "")
+   STORAGE_ACCESS_KEY_ID = os.environ.get("STORAGE_ACCESS_KEY_ID", "")
+   STORAGE_SECRET_ACCESS_KEY = os.environ.get("STORAGE_SECRET_ACCESS_KEY", "")
+   ```
+   Les anciennes valeurs ne sont **pas** gardées en commentaire : un commentaire est poussé sur GitHub comme le reste du code, et gitleaks le détecterait.
+2. O **Secrets d'environnement GitHub** : `SECRET_KEY`, `STORAGE_ACCESS_KEY_ID` et `STORAGE_SECRET_ACCESS_KEY` ajoutés dans `Settings › Environments › production › Add environment secret`. Ce sont des secrets **d'environnement** (pas de dépôt) : seuls les jobs qui ont `environment: production` peuvent les lire, donc **après l'approbation** du binôme.
+   <!-- TODO capture : liste des 3 secrets dans l'environnement production -->
+3. O **`.github/workflows/cd.yml`** (job `deploy-production`) et **`.github/workflows/rollback.yml`** : l'étape « Déploiement » reçoit les secrets par `env:` :
+   ```yaml
+   - name: Déploiement
+     env:
+       SECRET_KEY: ${{ secrets.SECRET_KEY }}
+       STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
+       STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
+     run: bash scripts/deploy.sh production "${{ needs.image.outputs.image }}"
+   ```
+   Le rollback déploie aussi en production : sans ce bloc, une version restaurée démarrerait sans ses secrets.
+4. O **`scripts/deploy.sh`** : le conteneur reçoit les secrets avec `-e NOM` (**sans** `=valeur`) :
+   ```bash
+   docker run -d --name "vincitasks-${ENV_NAME}" -p 8000:8000 \
+     -e SECRET_KEY \
+     -e STORAGE_ACCESS_KEY_ID \
+     -e STORAGE_SECRET_ACCESS_KEY \
+     "${IMAGE}"
+   ```
+   Avec `-e NOM` seul, Docker lit la valeur dans l'environnement du job. La valeur n'apparaît donc jamais dans la ligne de commande ni dans les logs. En recette, ces variables n'existent pas : Docker ignore simplement les `-e`, et le déploiement fonctionne comme avant.
+5. O **Vérifications en local** :
+
+   | Vérification | Résultat |
+   | --- | --- |
+   | `pytest` | **9 tests passent** : les tests n'utilisent pas ces valeurs |
+   | `ruff check .` | aucune erreur |
+   | `bandit -r app wsgi.py` | plus aucune alerte **B105** (il en restait 2 à l'étape 1) |
+   | `gitleaks dir app` | **aucune fuite** dans le code actuel |
+
+   Attention : `gitleaks git` (tout l'historique) trouve toujours les 2 fuites de l'étape 1, car les anciens commits contiennent encore les secrets. C'est le point traité à l'étape 4 (`.gitleaksignore`).
+
+<!-- TODO après la PR :
+- numéro de la PR + CI verte
+- run CD après fusion : capture de l'étape "Déploiement" de deploy-production avec les secrets affichés en *** dans env
+- test de fumée OK
+-->
+
 ## Jour 4 – DAST, non-régression, performance du pipeline

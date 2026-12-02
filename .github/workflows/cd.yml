@@ -168,7 +168,13 @@ jobs:
 
       # Step 5) même procédure qu'en recette : déploiement par digest,
       #         puis test de fumée sur la version attendue
+      #         Les secrets de l'environnement "production" (Settings > Environments)
+      #         sont passés au script par env:, puis au conteneur par deploy.sh (-e NOM).
       - name: Déploiement
+        env:
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
+          STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
         run: bash scripts/deploy.sh production "${{ needs.image.outputs.image }}"
 
       - name: Test de fumée
