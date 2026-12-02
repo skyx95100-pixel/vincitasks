@@ -8,6 +8,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Délai de 7 jours avant de proposer une version qui vient de sortir :
+    # si une version piégée est publiée (attaque de la chaîne d'approvisionnement),
+    # elle est en général détectée et retirée avant qu'on l'adopte
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "chore(deps)"
 
@@ -17,6 +22,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Délai de 7 jours avant de proposer une version qui vient de sortir :
+    # si une version piégée est publiée (attaque de la chaîne d'approvisionnement),
+    # elle est en général détectée et retirée avant qu'on l'adopte
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "chore(ci)"
 
@@ -25,5 +35,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Délai de 7 jours avant de proposer une version qui vient de sortir :
+    # si une version piégée est publiée (attaque de la chaîne d'approvisionnement),
+    # elle est en général détectée et retirée avant qu'on l'adopte
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "chore(docker)"
