@@ -1,0 +1,25 @@
+# .trivyignore – Exceptions aux scans Trivy (jobs "sca" et "image" de security.yml)
+#
+# Règle PSSI R8 : toute dérogation est justifiée, validée par le RSSI et limitée
+# à 30 jours maximum. Chaque exception DOIT donc avoir :
+#   - l'identifiant de la vulnérabilité (CVE ou GHSA)
+#   - une justification (pourquoi on ne peut pas corriger, pourquoi le risque est acceptable)
+#   - le nom de la personne qui l'a validée
+#   - une date d'expiration (exp:AAAA-MM-JJ) : passé cette date, Trivy ne l'ignore
+#     plus et le pipeline redevient rouge, ce qui oblige à réexaminer l'exception
+#
+# État au 2026-12-02 : AUCUNE exception active. Après le TP3C, Trivy ne trouve
+# plus de vulnérabilité HIGH/CRITICAL corrigeable (dépendances mises à jour,
+# paquets Debian mis à jour dans le Dockerfile).
+#
+# ---------------------------------------------------------------------------
+# EXEMPLE FICTIF (laissé en commentaire, il n'est PAS appliqué) :
+# ---------------------------------------------------------------------------
+# Vulnérabilité : CVE-2026-00000 (fictive) – paquet Debian libexemple1, sévérité HIGH
+# Justification : faille dans la fonction d'export LDAP de la bibliothèque, que
+#                 VinciTasks n'utilise pas (aucun appel LDAP). Le correctif Debian
+#                 n'est pas encore publié pour Debian 13.
+# Mesure compensatoire : aucune connexion sortante LDAP autorisée depuis le conteneur.
+# Validé par : RSSI (J. Dupont, fictif), ticket SEC-042, le 2026-12-02
+# Expiration : 2027-01-01 (30 jours, règle R8)
+# CVE-2026-00000 exp:2027-01-01

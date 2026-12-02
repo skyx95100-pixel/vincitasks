@@ -27,6 +27,15 @@ ENV APP_VERSION=$APP_VERSION \
 # On ne récupère que les dépendances installées à l'étape 1
 COPY --from=build /install /usr/local
 
+# Mises à jour de sécurité des paquets Debian de l'image de base.
+# L'image python:3.12-slim n'est pas reconstruite à chaque correctif Debian :
+# sans cette ligne, on livrerait des paquets vulnérables déjà corrigés
+# (ex : libzstd1, CVE-2026-124851, trouvée par Trivy au TP3B).
+# On supprime ensuite les listes apt pour ne pas alourdir l'image.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
 # Utilisateur non root avec l'UID 10001
 # Setp 1, on ajoute l'user. Step 2, on ce met en tant que appuser avec son uid ou nom
 RUN useradd --uid 10001 --no-create-home appuser

@@ -617,6 +617,172 @@ L'idée : la partie A a ajouté des contrôles **un par un** (gitleaks, Dependab
 - `bandit` : **échec** (3 alertes Medium : B104, B608, B506, vues à l'étape 1) ;
 - `sca` : **échec**, mais à cause de **pip-audit** (25 failles). Trivy `fs` trouve 13 failles dans `requirements.txt`, mais elles sont toutes **LOW ou MEDIUM** : sous le seuil `HIGH,CRITICAL`, il ne bloque pas. Les deux outils n'utilisent ni les mêmes bases de failles ni le même seuil (pip-audit n'a pas de filtre de sévérité) ;
 - `sast` : vert, avec 6 alertes envoyées dans Code scanning ;
-- `image` : résultat dans le run (scan local de l'image non réalisé).
+- `image` : résultat inconnu avant le run (scan local de l'image non réalisé) → **échec**, voir étape 8.
+
+**Étape 8 – Rendre les contrôles obligatoires**
+
+1. O **Checks obligatoires sur `main`** (Settings › Rulesets › `TheRules` › Require status checks to pass) : `Secrets (gitleaks)`, `Bandit`, `SCA (pip-audit + Trivy)`, `Image (Trivy + SBOM)`. `SAST (Semgrep)` n'est volontairement pas obligatoire (rapport).
+   - **Découverte en le faisant : la liste était vide.** La règle « Require status checks to pass » était cochée depuis le Jour 1, mais **sans aucun check dedans** : la CI (`lint`, `test`) n'a donc jamais été réellement obligatoire. Une PR avec des tests en échec aurait pu être fusionnée.
+   - Avant / après :
+     ![tp3b-etape8-checks-avant](preuves/tp3b-etape8-checks-avant.png)
+     ![tp3b-etape8-checks-requis](preuves/tp3b-etape8-checks-requis.png)
+
+2. O **Lancement sur le code actuel : le workflow échoue**, comme attendu. Sur la PR #37 puis sur `main` après fusion (run du push `Merge pull request #37`) :
+
+   | Job | Résultat |
+   | --- | --- |
+   | `Secrets (gitleaks)` | ✅ |
+   | `SAST (Semgrep)` | ✅ (non bloquant, 6 alertes envoyées dans Code scanning) |
+   | `Bandit` | ❌ |
+   | `SCA (pip-audit + Trivy)` | ❌ |
+   | `Image (Trivy + SBOM)` | ❌ (le SBOM est quand même produit et archivé grâce à `if: always()`) |
+
+   ![tp3b-etape8-pr-checks](preuves/tp3b-etape8-pr-checks.png)
+
+3. **Liste des problèmes détectés**
+
+   **Code de l'application (SAST)**
+
+   | Outil | Règle | Fichier:ligne | Sévérité | Problème |
+   | --- | --- | --- | --- | --- |
+   | Bandit | B104 `hardcoded_bind_all_interfaces` (CWE-605) | `wsgi.py:6` | Medium | `app.run(host="0.0.0.0", debug=True)` : écoute sur toutes les interfaces, mode debug |
+   | Bandit | B608 `hardcoded_sql_expressions` (CWE-89) | `app/routes.py:70` | Medium | requête SQL construite par concaténation avec `q` : injection SQL |
+   | Bandit | B506 `yaml_load` (CWE-20) | `app/routes.py:78` | Medium | `yaml.load(..., Loader=yaml.Loader)` sur des données de l'utilisateur |
+   | Semgrep | `tainted-sql-string` | `app/routes.py:70` | Error | même injection SQL que B608 |
+   | Semgrep | `avoid-pyyaml-load` | `app/routes.py:78` | Error | même problème que B506 |
+   | Semgrep | `avoid_app_run_with_bad_host` | `wsgi.py:6` | Warning | même problème que B104 |
+   | Semgrep | `dependabot-missing-cooldown` | `.github/dependabot.yml:7`, `:16`, `:24` | Warning | pas de délai avant d'adopter une version qui vient de sortir |
+
+   ![tp3b-etape8-bandit-1](preuves/tp3b-etape8-bandit-1.png)
+   ![tp3b-etape8-bandit-2](preuves/tp3b-etape8-bandit-2.png)
+
+   **Dépendances Python (SCA, `pip-audit`)** – 25 lignes dans le rapport, soit **14 failles distinctes** (11 identifiants apparaissent deux fois) dans 4 paquets :
+
+   | Paquet | Version | Identifiants | Corrigé en |
+   | --- | --- | --- | --- |
+   | `werkzeug` | 3.0.3 | PYSEC-2026-1860, -2044, -2045, -2046, -2320, -3417, -4312 | 3.0.6 à 3.1.9 (→ **3.1.9** couvre tout) |
+   | `jinja2` | 3.1.4 | PYSEC-2026-1471, -1472, -1475 | **3.1.6** |
+   | `requests` | 2.31.0 | PYSEC-2026-1872, -1873, -2275 | **2.33.0** |
+   | `flask` | 3.0.3 | PYSEC-2026-2151 | **3.1.3** |
+
+   Trivy (`fs`) sur les mêmes dépendances : **aucune faille HIGH ou CRITICAL** (ses 13 failles sont LOW / MEDIUM). Le job `sca` échoue donc uniquement à cause de pip-audit.
+
+   **Image Docker (Trivy `image`)**
+
+   | Outil | CVE | Composant | Sévérité | Version installée → corrigée |
+   | --- | --- | --- | --- | --- |
+   | Trivy | CVE-2026-124851 | `libzstd1` (paquet Debian 13.8 de l'image de base) | HIGH | `1.5.7+dfsg-1` → `1.5.7+dfsg-1+deb13u1` |
+
+   ![tp3b-etape8-trivy-image](preuves/tp3b-etape8-trivy-image.png)
+
+   **Security › Code scanning** : les 6 alertes Semgrep y apparaissent (outil « Semgrep OSS »), avec leur état (ouverte / corrigée / ignorée). Elles restent visibles d'un run à l'autre, contrairement aux logs.
+
+   ![tp3b-etape8-code-scanning](preuves/tp3b-etape8-code-scanning.png)
+
+**Observations**
+
+- **Bandit et Semgrep trouvent les 3 mêmes failles de code**, avec des niveaux différents (Medium pour Bandit, Error pour Semgrep sur l'injection SQL et `yaml.load`). Semgrep trouve en plus un problème de **configuration** (`dependabot.yml`), car ses règles ne se limitent pas au Python.
+- **pip-audit et Trivy ne sont pas d'accord** sur les mêmes dépendances : pip-audit bloque sur toute faille connue, Trivy filtre à partir de HIGH. Sans pip-audit, le job `sca` serait vert alors que 14 failles corrigeables existent. C'est l'intérêt d'avoir deux outils.
+- **La faille de l'image ne vient pas de notre code** : elle est dans un paquet système de `python:3.12-slim`. Reconstruire l'image avec une base à jour suffit (c'est aussi pour ça qu'on scanne l'image et pas seulement le code, R5).
+- **Effet de bord voulu** : maintenant que ces checks sont obligatoires, **plus aucune PR ne peut être fusionnée** tant que le code n'est pas corrigé, y compris les PR Dependabot (leur run Security échoue aussi). Les problèmes listés ici sont à corriger dans la partie C.
+- Réglage à améliorer : 2 checks sont acceptés de « Any source ». Il vaut mieux choisir « GitHub Actions » pour tous : sinon, n'importe quelle application ayant accès au dépôt pourrait publier un statut vert portant le même nom.
+
+### TP 3C – Remédiation, non-régression et conformité
+
+Tout est fait sur la branche `fix/securite`.
+
+**Étape 9 – Corriger le code (test d'abord)**
+
+Méthode : pour chaque faille, j'écris d'abord un test qui **reproduit l'attaque** dans `tests/test_security.py`, je vérifie qu'il **échoue** sur l'ancien code (la faille est bien là), puis je corrige et je vérifie qu'il **passe**. Ce test reste ensuite dans la CI : si quelqu'un réintroduit la faille, il redevient rouge (non-régression).
+
+1. **Les tests sur l'ancien code : 6 échecs** (`pytest tests/test_security.py`) :
+   ```
+   test_recherche_injection_sql_ne_renvoie_rien       assert [{... 'Tâche secrète'}] == []
+   test_recherche_caracteres_speciaux_sans_erreur     sqlite3.OperationalError: near "API": syntax error
+   test_import_yaml_refuse_objet_python               assert 201 == 400
+   test_import_yaml_refuse_autre_chose_qu_une_liste   assert 201 == 400
+   test_serveur_dev_sans_debug                        assert not (True and True is True)
+   test_serveur_dev_pas_sur_toutes_les_interfaces     assert not (True and '0.0.0.0' == '0.0.0.0')
+   6 failed, 1 passed
+   ```
+   Chaque message montre la faille : la recherche `' OR '1'='1` renvoie **toutes** les tâches, une simple apostrophe fait **planter** la requête SQL, et le document YAML `!!python/object/apply:os.system` est **accepté** (201), donc la commande a été exécutée sur le serveur. Le test qui passe déjà (`test_import_yaml_liste_simple_fonctionne`) vérifie que la correction ne casse pas l'import normal.
+
+2. **Les corrections**
+
+   | Faille | Fichier | Avant | Après |
+   | --- | --- | --- | --- |
+   | Injection SQL (B608, CWE-89) | `app/routes.py` | `"... LIKE '%" + q + "%'"` | requête **paramétrée** : `"... LIKE ?", (f"%{q}%",)`. La valeur est envoyée à part, SQLite la traite comme du texte |
+   | Désérialisation YAML (B506, CWE-20) | `app/routes.py` | `yaml.load(..., Loader=yaml.Loader)` | `yaml.safe_load(...)` (refuse les balises `!!python/...`), erreur YAML → **400**, et le document doit être une **liste** sinon **400** |
+   | Serveur de dev exposé (B104, CWE-605) | `wsgi.py` | `app.run(host="0.0.0.0", debug=True)` | `app.run(host="127.0.0.1", port=8000)`, sans debug. Le mode debug de Werkzeug permet d'exécuter du Python depuis le navigateur |
+   | Délai Dependabot (Semgrep `dependabot-missing-cooldown`) | `.github/dependabot.yml` | aucun délai | `cooldown: default-days: 7` : une version piégée publiée sur PyPI est en général détectée et retirée avant qu'on l'adopte |
+
+   Pour le serveur : en production, l'image lance **gunicorn** (`-b 0.0.0.0:8000` dans le Dockerfile). Là, écouter sur toutes les interfaces est normal et nécessaire (le conteneur doit être joignable), et gunicorn n'a pas de mode debug. Le `app.run` de `wsgi.py` ne sert qu'au poste du développeur. Le test vérifie le fichier avec le module `ast` (lecture du code Python sans l'exécuter).
+
+3. **Après correction : tout passe**
+
+   | Vérification | Avant | Après |
+   | --- | --- | --- |
+   | `pytest` (tous les tests) | 6 échecs | **16 passent** (9 anciens + 7 nouveaux) |
+   | `bandit -r app wsgi.py --severity-level medium` | 3 Medium | **0** |
+   | Semgrep (`p/python` + `p/owasp-top-ten`) | 6 alertes | **0** |
+   | `ruff check .` | OK | OK |
+
+   Vérifié aussi **dans le conteneur** (image reconstruite) : `/health` répond, l'import YAML piégé renvoie **400**, la recherche `' OR '1'='1` renvoie `[]`.
+
+**Étape 10 – Mettre à jour les dépendances**
+
+| Paquet | Avant | Après | Source |
+| --- | --- | --- | --- |
+| `Flask` | 3.0.3 | **3.1.3** | pip-audit / PR Dependabot #33 |
+| `Werkzeug` | 3.0.3 | **3.1.9** | pip-audit (pas de PR Dependabot : limite de 5 PR atteinte) |
+| `Jinja2` | 3.1.4 | **3.1.6** | pip-audit / PR Dependabot #32 |
+| `requests` | 2.31.0 | **2.34.2** | PR Dependabot #31 (pip-audit demandait au moins 2.33.0) |
+
+- **Flask et Werkzeug mis à jour ensemble** : c'est ce qui faisait échouer la PR Dependabot #33 (Flask 3.1.3 exige Werkzeug ≥ 3.1). Une seule PR cohérente au lieu de 4 PR séparées.
+- Volontairement **pas** mis à jour : `gunicorn` 22 → 27 et `PyYAML` 6.0.2 → 6.0.4. Aucune faille connue, et gunicorn est un saut de version **majeure** : on le fera dans une PR à part, testée en recette (on ne mélange pas correctif de sécurité et changement de comportement).
+- Résultats : `pytest` **16 passent**, `pip-audit -r requirements.txt` → **« No known vulnerabilities found »**, Trivy `fs` → **0 vulnérabilité** (toutes sévérités).
+
+**Faille de l'image (`libzstd1`, CVE-2026-124851)** : elle ne vient pas de `requirements.txt` mais de l'image de base. Vérifié : l'image `python:3.12-slim` actuelle contient **toujours** `libzstd1 1.5.7+dfsg-1` (vulnérable), car elle n'est pas reconstruite à chaque correctif Debian. Ajout dans le `Dockerfile` (image finale) :
+```dockerfile
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+```
+Résultat dans l'image reconstruite : `libzstd1 1.5.7+dfsg-1+deb13u1` (version **corrigée**), toujours exécutée par `uid=10001(appuser)` (non root, R5), taille 194 → 199 Mo.
+
+**Étape 11 – Documenter une exception (`.trivyignore`)**
+
+Après les étapes 9 et 10, il ne reste **aucune** vulnérabilité HIGH/CRITICAL corrigeable : aucune exception n'est nécessaire. Le fichier contient donc un en-tête qui explique les règles, et une **exception fictive en commentaire** (non appliquée) pour montrer le format :
+
+```
+# Vulnérabilité : CVE-2026-00000 (fictive) – paquet Debian libexemple1, sévérité HIGH
+# Justification : faille dans la fonction d'export LDAP de la bibliothèque, que
+#                 VinciTasks n'utilise pas (aucun appel LDAP). Le correctif Debian
+#                 n'est pas encore publié pour Debian 13.
+# Mesure compensatoire : aucune connexion sortante LDAP autorisée depuis le conteneur.
+# Validé par : RSSI (J. Dupont, fictif), ticket SEC-042, le 2026-12-02
+# Expiration : 2027-01-01 (30 jours, règle R8)
+# CVE-2026-00000 exp:2027-01-01
+```
+
+- Identifiant, justification, mesure compensatoire, **qui a validé** et **date d'expiration** : tout ce qu'exige R8.
+- `exp:2027-01-01` est compris par Trivy : **passé cette date, l'exception ne s'applique plus** et le pipeline redevient rouge. La limite de 30 jours est donc appliquée automatiquement, personne ne peut « oublier » une exception.
+
+**Étape 12 – Matrice de conformité PSSI**
+
+| Règle | Contrôle automatisé | Où dans le pipeline | Preuve produite | Limite ou risque résiduel |
+| --- | --- | --- | --- | --- |
+| **R1** Aucun secret dans le code ni l'historique, révocation sous 24 h | gitleaks (historique complet) + hook pre-commit + Secret scanning / Push protection GitHub | `security.yml` › `secrets` (check obligatoire) ; poste du développeur ; serveur GitHub | logs du job, `.gitleaksignore` (empreintes + date de révocation), alertes Secret scanning | Les 2 secrets révoqués **restent dans l'historique** (choix argumenté à l'étape 2, dérogation R8). Le hook se contourne avec `--no-verify`. La **révocation sous 24 h** est une action humaine, non automatisée |
+| **R2** Revue par une autre personne + approbation tracée avant production | Ruleset `TheRules` : PR obligatoire, **1 approbation**, Code Owners, approbations annulées si nouveau commit, aucun contournement ; environnement `production` : reviewer `atu0601`, « Prevent self-review », admins sans contournement | GitHub (PR) + `cd.yml` › `deploy-production` et `rollback.yml` | historique des PR et des revues, journal des déploiements de l'environnement `production` (qui a approuvé, quand) | Dans `CODEOWNERS`, `/.github/workflows` n'a qu'**un seul** propriétaire (moi) : il faudrait un 2ᵉ propriétaire pour les workflows. Un seul reviewer pour la production : s'il est absent, on ne peut plus déployer ni revenir en arrière (vu au Jour 2) |
+| **R3** Aucune vulnérabilité haute/critique corrigeable en production | pip-audit + Trivy `fs` (dépendances), Trivy `image` (paquets de l'image), Dependabot hebdomadaire | `security.yml` › `sca` et `image` (checks obligatoires) + `schedule` du lundi | logs des jobs, PR Dependabot | Le scan bloque **les PR**, pas une image **déjà déployée** : si une faille sort lundi, la production reste vulnérable jusqu'à la correction (le `schedule` prévient mais ne bloque rien). pip-audit bloque même sur les failles faibles (plus strict que R3) |
+| **R4** Analyse de sécurité automatisée à chaque modification, Medium et plus bloquant | Bandit (`--severity-level medium`, bloquant), Semgrep (rapport) | `security.yml` › `bandit` (obligatoire) et `sast` | logs Bandit, alertes **Security › Code scanning** (SARIF) | Semgrep **n'est pas bloquant** : une alerte Semgrep Medium seule ne bloque pas une PR (seul Bandit fait respecter R4). Bandit ne couvre que le Python (pas le Dockerfile ni les workflows) |
+| **R5** Image de base minimale maintenue, sans root, analysée avant publication | Trivy `image` ; Dockerfile `python:3.12-slim` + `apt-get upgrade`, `USER 10001` | `security.yml` › `image` (obligatoire) | logs Trivy | Le scan est dans `security.yml`, **pas dans `cd.yml`** : l'image publiée sur GHCR par `cd.yml` est reconstruite à part. Comme les checks sont obligatoires sur la PR, le même code a été scanné, mais pas exactement la même image. **Aucun contrôle automatique** de `USER` non root (vérifié à la main) |
+| **R6** SBOM produit et conservé pour chaque version livrée | Trivy `format: cyclonedx` | `security.yml` › `image` | artefact `sbom-cyclonedx` (90 jours) | SBOM produit à chaque run de `security.yml`, **pas rattaché à la release** `vX.Y.Z` de `cd.yml`. Conservé **90 jours** seulement : pas « pour chaque version livrée » si la version reste en production plus longtemps. Proposition : joindre le SBOM à la release GitHub (`gh release upload`) |
+| **R7** Moindre privilège des pipelines, secrets dans un coffre | `permissions: {}` + droits job par job, `persist-credentials: false`, actions épinglées par SHA ; secrets d'environnement GitHub | les 4 workflows | fichiers de workflow (revus en PR), section « GITHUB_TOKEN Permissions » de chaque log | **Pas de contrôle automatique** qui empêche d'ajouter un droit en trop (seulement la revue de PR). Proposition : ajouter `actionlint` ou zizmor dans la CI |
+| **R8** Dérogations justifiées, validées par le RSSI, 30 jours maximum | format imposé dans `.trivyignore` avec `exp:` (expiration automatique) | `.trivyignore`, `.gitleaksignore` | les fichiers eux-mêmes, versionnés et revus en PR | **Validation par le RSSI non vérifiée** (c'est un commentaire). `.gitleaksignore` **n'a pas de date d'expiration** (gitleaks ne le gère pas) : la dérogation sur l'historique (R1) n'expire jamais |
+| **R9** Tests de sécurité dynamiques (DAST) en recette avant production | **Non couverte** | – | – | Aucun DAST aujourd'hui : les failles corrigées ici ont été trouvées en lisant le code (SAST), pas en attaquant l'application qui tourne. **Proposition** : job OWASP ZAP (baseline) contre l'application déployée dans `deploy-recette`, avant `deploy-production` (prévu au Jour 4) |
+| **R10** Journaux et preuves conservés au moins 90 jours | Rétention GitHub Actions réglée à **90 jours** (maximum autorisé, vérifié avec l'API) ; `retention-days: 90` sur le SBOM | réglages du dépôt + `security.yml` | logs des runs, artefacts | **90 jours pile** : aucune marge, et c'est le maximum de GitHub pour ce dépôt. Proposition : exporter les preuves (SBOM, rapports) vers un stockage externe pour un audit plus tardif |
+
+**Bilan** : 9 règles sur 10 ont un contrôle automatisé, **R9 n'est pas couverte**. Les principaux risques résiduels : le scan d'image et le SBOM ne sont pas liés à l'image réellement publiée (R5, R6), Semgrep ne bloque pas (R4), et la révocation des secrets reste manuelle (R1).
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
