@@ -9,12 +9,12 @@ Groupe 3 : Nicolas P; Nicolas C; Antoine
 - Règles de protection choisies et justification :
   - Restrict deletions et Block force pushes : Car on ne veux pas pouvoir modifier la branche 'main' directement, on doist faire ceci par pull request (merge request sur gitlab)
   - Require a pull request before merging : 1 approbation : je l'ai laisser a 0 pour cette matinée car étant solo, je pourrais pas auto-approuver mon propre code, en équipe il est important de mettre au moin un approval.
-  - Dismiss stale pull request approvals when new commits are pushed : #afaire
+  - Dismiss stale pull request approvals when new commits are pushed : activé. Si quelqu'un approuve ma PR et que je pousse un nouveau commit après, l'approbation est annulée. Sinon je pourrais faire valider un code propre, puis ajouter autre chose (une erreur ou du code malveillant) qui serait fusionné sans que personne ne l'ait relu.
   - Require review from Code Owners : comme dis plus haut, pas activer sur cette exercice car TP1A effectuer en solo. donc pas de review
-  - Require conversation resolution before merging : #afaire
+  - Require conversation resolution before merging : activé. On ne peut pas fusionner tant que tous les commentaires de la revue ne sont pas marqués « résolus ». Ça évite d'oublier une remarque d'un relecteur (un bug signalé, une question restée sans réponse) et de fusionner quand même.
   - Liste de contournement (bypass list) : on dois laisser sa vide, car meme le propriétaire du répo par sécuriter ne dois pas pouvoir bypasser les rules
-  - .github/CODEOWNERS : permet de
-  - .github/pull_request_template.md
+  - .github/CODEOWNERS : permet de dire qui est responsable de quels fichiers. Quand une PR touche ces fichiers, GitHub demande automatiquement la revue de leur propriétaire (avec « Require review from Code Owners », son accord devient obligatoire).
+  - .github/pull_request_template.md : modèle pré-rempli à chaque nouvelle PR (quoi, pourquoi, comment tester). Toutes les PR sont décrites de la même façon et le relecteur a les infos dont il a besoin.
 - Preuve du refus de push direct (capture) :
   - Voir l'image dans ../preuves/tp1a-refus-de-push-direct-sur-main.png ![tp1a-refus-de-push-direct-sur-main](preuves\tp1a-refus-de-push-direct-sur-main.png)
   - Durée totale de la pipeline : 11s
@@ -100,7 +100,8 @@ L'image slim est environ 8 fois plus petite : elle se télécharge plus vite, se
 - **Le 1er `curl` échoue, puis le test réussit.** Dans les logs on voit `curl: (56) Recv failure: Connection reset by peer` : le conteneur vient d'être lancé et gunicorn n'écoute pas encore. Le script réessaie 2 secondes plus tard (jusqu'à 20 fois) et `/health` renvoie la bonne version (`sha-f9cf3a1`). Le test de fumée est donc bien passé.
 - Capture de l'attente d'approbation : ![tp2b-etape7-attente-approbation](preuves/tp2b-etape7-attente-approbation.png)
 - Capture juste après l'approbation (production en cours) : ![tp2b-etape7-production-en-cours](preuves/tp2b-etape7-production-en-cours.png)
-- Capture du résumé de déploiement : #afaire (ouvrir le run terminé et capturer l'encart « Déploiement en production »).
+- Capture du résumé de déploiement (pris sur le run du tag v1.1.0, même job `deploy-production`) : on y voit l'image déployée **par digest** (`@sha256:fc3169…`), la version `1.1.0`, le commit `8f3b6e8…` et l'auteur. C'est la traçabilité : on sait exactement quoi, quelle version, depuis quel commit et par qui.
+  ![tp2b-etape7-resume-deploiement](preuves/tp2b-etape7-resume-deploiement.png)
 
 ### TP 2C – Release versionnée et retour arrière
 
@@ -127,8 +128,14 @@ Sous-étapes pour publier v1.1.0 :
    git tag -a v1.1.0 -m "Ajout du champ priorité"
    git push origin v1.1.0
    ```
-4. X Dans Actions, suivre le run CD du tag : `image` → `deploy-recette` → attente d'approbation → faire approuver par mon binôme → `deploy-production` → `release`.
-5. X Vérifier dans **Releases** que `v1.1.0` existe avec ses notes générées, et dans **Packages** que l'image `1.1.0` est publiée. Capture : `preuves/tp2c-etape8-release-v1.1.0.png` #afaire
+4. O Dans Actions, suivre le run CD du tag : `image` → `deploy-recette` → attente d'approbation → faire approuver par mon binôme → `deploy-production` → `release`.
+5. O Vérifier dans **Releases** que `v1.1.0` existe avec ses notes générées.
+
+Ce qui s'est passé :
+- Le run CD du tag `v1.1.0` (commit `8f3b6e8`) a fait `image` (39 s) → `deploy-recette` (18 s) → **attente d'approbation** pour la production, avec le job `release` en attente derrière.
+  ![tp2c-etape8-cd-v1.1.0-attente-approbation](preuves/tp2c-etape8-cd-v1.1.0-attente-approbation.png)
+- Après l'approbation de mon binôme, la production est passée puis le job `release` a créé la release **v1.1.0** tout seul (auteur : `github-actions`). Les notes listent automatiquement les PR fusionnées depuis la 1.0.0 (#10, #11, #12, #13), avec le lien « Full Changelog v1.0.0...v1.1.0 ».
+  ![tp2c-etape8-release-v1.1.0](preuves/tp2c-etape8-release-v1.1.0.png)
 
 **Pourquoi c'est un incrément mineur (1.0.0 → 1.1.0) ?**
 SemVer = `MAJEUR.MINEUR.CORRECTIF`. La v1.1.0 ajoute le **champ priorité** (fait au jour 1) : c'est une **nouvelle fonctionnalité**, mais elle ne casse rien. Une tâche créée sans priorité reçoit une valeur par défaut, donc les clients qui utilisaient la 1.0.0 continuent de fonctionner sans rien changer.
@@ -159,30 +166,47 @@ Sous-étapes à faire :
    git push -u origin feat/rollback
    ```
    puis ouvrir la PR et la fusionner.
-2. X Vérifier que **Actions › Rollback production** apparaît avec le bouton « Run workflow ».
+2. O Vérifier que **Actions › Rollback production** apparaît avec le bouton « Run workflow ». C'est bien le cas : le formulaire demande la version à restaurer, et on peut choisir la branche `main`.
+   ![tp2c-etape10-rollback-run-workflow](preuves/tp2c-etape10-rollback-run-workflow.png)
 
 **Étape 10 – Exercice d'incident**
 
 Scénario : le support déclare la 1.1.0 défectueuse, il faut revenir à la 1.0.0 le plus vite possible.
 
 Sous-étapes :
-1. X Noter l'heure de la décision → **heure de décision : #afaire (hh:mm:ss)**
-2. X Actions › **Rollback production** › **Run workflow** › `version` = `1.0.0` › Run.
-3. X Faire approuver le run par mon binôme (environnement `production`). Capture de l'attente d'approbation : `preuves/tp2c-etape10-rollback-approbation.png` #afaire
-4. X Attendre que le test de fumée passe (log : `Test de fumée OK (version 1.0.0)`) et noter l'heure → **heure du test réussi : #afaire (hh:mm:ss)**
-5. X Capture du résumé « Retour arrière en production » : `preuves/tp2c-etape10-rollback-resume.png` #afaire
+1. O Noter l'heure de la décision : **09:38** (j'ai noté 09:38:23, le workflow est parti à 09:38:21 d'après GitHub : décision et lancement se sont faits quasiment en même temps).
+2. O Actions › **Rollback production** › **Run workflow** › `version` = `1.0.0` › Run.
+3. O Le run se met en pause : « production require an approval ». Mon binôme `atu0601` approuve.
+   ![tp2c-etape10-rollback-approbation](preuves/tp2c-etape10-rollback-approbation.png)
+   Juste après l'approbation, le job passe en « Deploying to production » :
+   ![tp2c-etape10-rollback-en-cours](preuves/tp2c-etape10-rollback-en-cours.png)
+4. O Le test de fumée passe. Dans les logs :
+   ```
+   Tentative 1/20 : l'application démarre, nouvel essai dans 2 s...
+   Réponse de /health : {"status":"ok","version":"1.0.0"}
+   Test de fumée OK (version 1.0.0)
+   ```
+5. O Résumé « Retour arrière en production » : image `ghcr.io/skyx95100-pixel/vincitasks:1.0.0`, version restaurée `1.0.0`, déclenché par moi, approuvé par `atu0601`.
+   ![tp2c-etape10-rollback-resume](preuves/tp2c-etape10-rollback-resume.png)
 
-Résultat :
+Résultat (heures relevées dans GitHub Actions, heure de Paris) :
 
 | Moment | Heure |
 |---|---|
-| Décision de revenir à la 1.0.0 | #afaire |
-| Lancement du workflow | #afaire |
-| Approbation | #afaire |
-| Test de fumée réussi | #afaire |
-| **Temps de restauration total** | **#afaire** |
+| Décision + lancement du workflow | 09:38:21 |
+| Approbation (le job démarre) | 09:40:03 |
+| Image 1.0.0 tirée | 09:40:09 |
+| Conteneur relancé | 09:40:11 |
+| Test de fumée réussi | 09:40:13 |
+| **Temps de restauration total** | **1 min 52 s** |
 
-Analyse (à ajuster avec mes vrais chiffres) : le rollback lui-même est rapide (tirer l'image, lancer le conteneur, tester : quelques secondes), parce que l'image 1.0.0 existe déjà et qu'on ne reconstruit rien. Ce qui prend le plus de temps, c'est **l'attente humaine** : trouver le binôme et qu'il approuve.
+Détail des 1 min 52 s :
+- **1 min 42 s** à attendre l'approbation de mon binôme (≈ 90 % du temps) ;
+- **10 s** de travail réel : tirer l'image (3 s), relancer le conteneur (2 s), test de fumée (2 s), le reste c'est la préparation du job.
+
+(GitHub affiche « Total duration 1m 55s » : c'est la durée de tout le run, nettoyage de fin compris.)
+
+Analyse : le retour arrière en lui-même est très rapide (10 s), parce que l'image 1.0.0 existe déjà sur GHCR et qu'on ne reconstruit rien. Ce qui coûte, c'est **l'attente humaine** : presque tout le temps de restauration, c'est attendre que le binôme voie la demande et approuve. Ici il était à côté de moi ; en vrai (la nuit, un week-end), ça pourrait être beaucoup plus long.
 
 Deux idées pour réduire ce temps :
 1. **Accélérer l'approbation** : mettre plusieurs reviewers possibles sur l'environnement `production` (une équipe d'astreinte plutôt qu'une seule personne) et les prévenir automatiquement (notification Slack/Teams quand un rollback attend). Le premier disponible valide.
@@ -197,7 +221,6 @@ Autres pistes possibles : garder l'image précédente déjà téléchargée sur 
   - Le script affiche aussi la réponse de `/health` (`{"status":"ok","version":"..."}`) et échoue si le statut n'est pas `ok` ou si la version n'est pas la bonne. Avant, on ne voyait pas le « ok » dans les logs, donc on ne pouvait pas être sûr que le test avait vraiment vérifié quelque chose.
 - **Pas de vrai serveur de recette / production.** Le déploiement se fait sur le runner GitHub et le conteneur disparaît à la fin du job : on teste que l'image démarre bien, pas un vrai environnement (voir l'étape 7).
 - **Attente d'approbation de la production.** Le run est resté « Waiting » environ 25 minutes, le temps que mon binôme approuve. Ce n'est pas une panne, c'est le but de l'environnement protégé, mais ça rallonge le temps de livraison si le reviewer n'est pas disponible.
-- **Captures d'écran pas renommées.** Plusieurs captures avaient un nom automatique (`Capture d'écran du …`). Je les ai renommées (`tp2b-…`) pour les retrouver facilement dans le rapport.
 
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
