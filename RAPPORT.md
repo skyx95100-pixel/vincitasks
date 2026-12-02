@@ -579,4 +579,44 @@ L'idée : nos dépendances (paquets Python, actions GitHub, image de base Docker
 - **CI verte ≠ mise à jour sans risque.** 9 PR sur 11 sont des versions **majeures**, qui peuvent changer le comportement. Exemple : la PR #26 passe Python de 3.12 à 3.15 **dans l'image Docker**, mais la CI teste le code avec Python 3.11 et 3.12 : son résultat vert ne dit rien du fonctionnement de l'image en 3.15. Il faut lire les notes de version et vérifier en recette avant de fusionner (R2 : revue humaine).
 
 
+### TP 3B – Pipeline de sécurité
+
+**Étape 7 – Compléter `security.yml`**
+
+L'idée : la partie A a ajouté des contrôles **un par un** (gitleaks, Dependabot). Ici, on regroupe tous les contrôles de sécurité dans **un seul workflow**, qui tourne à chaque modification et produit des preuves (rapports, SBOM) pour l'audit.
+
+**Déclencheurs**
+
+| Déclencheur | Pourquoi |
+| --- | --- |
+| `push` sur `main` | contrôler ce qui est réellement fusionné |
+| `pull_request` vers `main` | bloquer un problème **avant** la fusion (R4 : « à chaque modification ») |
+| `schedule` `0 6 * * 1` (lundi 6 h UTC) | de nouvelles failles sont publiées tous les jours : un code qui ne change pas peut **devenir** vulnérable (R3). Sans ce scan hebdomadaire, on ne le verrait qu'au prochain commit |
+| `workflow_dispatch` | lancement manuel (audit, vérification après correction) |
+
+**Les 5 jobs, en parallèle** (aucun `needs:` entre eux : un job lent ne retarde pas les autres, et un échec n'empêche pas les autres rapports d'être produits)
+
+| Job | Outil | Ce qu'il fait | Bloquant ? | PSSI |
+| --- | --- | --- | --- | --- |
+| `secrets` | gitleaks | secrets dans le code et l'historique (étape 4) | **Oui** | R1 |
+| `sast` | Semgrep (conteneur `semgrep/semgrep`) | analyse du code avec les règles `p/python` et `p/owasp-top-ten`, rapport SARIF envoyé dans **Security › Code scanning** | Non (rapport) | R4 |
+| `bandit` | Bandit | analyse du code Python, `--severity-level medium` : échoue sur Medium et High | **Oui** | R4 |
+| `sca` | pip-audit + Trivy (`fs`) | failles connues des dépendances ; Trivy : `HIGH,CRITICAL`, `ignore-unfixed`, `exit-code: 1` | **Oui** | R3 |
+| `image` | Trivy (`image`) + SBOM | build de l'image, scan (mêmes seuils), SBOM CycloneDX archivé **90 jours** | **Oui** | R5, R6, R10 |
+
+**Pourquoi Semgrep n'est pas bloquant mais Bandit l'est ?** Semgrep applique des centaines de règles génériques (dont OWASP) et produit plus de faux positifs : le rendre bloquant obligerait à trier beaucoup d'alertes avant de pouvoir fusionner. Il sert de **rapport** consulté dans Code scanning (historique des alertes, état ouvert / corrigé / ignoré). Bandit, spécialisé Python et filtré à partir de Medium, applique directement R4 (« anomalies de sévérité moyenne ou supérieure bloquantes »).
+
+**Choix de configuration**
+- **Même durcissement qu'à l'étape 5** : `permissions: {}` au niveau du workflow, droits job par job. Seul `sast` reçoit `security-events: write` (envoyer le SARIF) ; tous les autres sont en `contents: read`. `persist-credentials: false` sur chaque checkout.
+- **Tout est épinglé** : les actions par SHA (`github/codeql-action/upload-sarif` v3.39.5, `aquasecurity/trivy-action` v0.36.0…), le conteneur Semgrep par **digest** (`semgrep/semgrep:1.187.0@sha256:0c8dfa…`), Bandit (`1.9.4`) et pip-audit (`2.10.1`) par version. Un outil de sécurité qui change tout seul de version peut changer ses résultats (vu à l'étape 4 avec gitleaks 8.24 / 8.30).
+- **`if: always()`** sur l'envoi du SARIF, sur Trivy après pip-audit, et sur le SBOM : même si une étape échoue, les autres rapports sont produits. Le SBOM est justement utile quand le scan de l'image a trouvé un problème.
+- **SBOM** : inventaire de tous les composants de l'image (paquets Debian + paquets Python, avec leurs versions), au format standard **CycloneDX**, archivé comme artefact avec `retention-days: 90` (R10). Si une nouvelle faille est publiée, on peut savoir en quelques secondes quelles versions livrées sont concernées, sans reconstruire l'image (R6).
+- Vérifié avec `actionlint` : **aucune erreur**.
+
+**Ce qu'on attend sur le code actuel** (tests faits en local avant de pousser) :
+- `bandit` : **échec** (3 alertes Medium : B104, B608, B506, vues à l'étape 1) ;
+- `sca` : **échec**, mais à cause de **pip-audit** (25 failles). Trivy `fs` trouve 13 failles dans `requirements.txt`, mais elles sont toutes **LOW ou MEDIUM** : sous le seuil `HIGH,CRITICAL`, il ne bloque pas. Les deux outils n'utilisent ni les mêmes bases de failles ni le même seuil (pip-audit n'a pas de filtre de sévérité) ;
+- `sast` : vert, avec 6 alertes envoyées dans Code scanning ;
+- `image` : résultat dans le run (scan local de l'image non réalisé).
+
 ## Jour 4 – DAST, non-régression, performance du pipeline
