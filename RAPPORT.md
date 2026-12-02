@@ -444,7 +444,8 @@ L'idée : bloquer les secrets **à deux endroits**. Sur le poste du développeur
    - `GITLEAKS_VERSION: 8.30.0` dans `security.yml` : **la même version partout** (poste, pre-commit, CI), pour que les résultats soient reproductibles ;
    - vérifié en local avec les **deux** versions (binaire 8.30.0 et image Docker `zricethezav/gitleaks:v8.24.3`) : **no leaks found**.
 
-   <!-- TODO capture : nouveau lancement manuel de "Security" sur main, vert -->
+   Après la fusion (PR #20), nouveau lancement manuel de **Security** sur `main` : **vert**, « No leaks detected ». Le log confirme `gitleaks version: 8.30.0`, `event type: workflow_dispatch` (analyse de tout l'historique) et les fuites révoquées ignorées (`skipping finding: fingerprint …`).
+   ![tp3a-etape4-scan-historique-ok](preuves/tp3a-etape4-scan-historique-ok.png)
 
 3. O **`.pre-commit-config.yaml`** avec le hook officiel gitleaks (version `v8.30.0`, la même qu'en local), puis `pre-commit install` (ça crée `.git/hooks/pre-commit`).
    - Test : un fichier contenant un faux jeton `ghp_` suivi de 36 caractères, ajouté avec `git add`, puis `git commit` → **commit refusé** :
@@ -519,6 +520,10 @@ L'idée : un workflow est du code qui tourne avec des droits sur le dépôt (jet
 
 5. O **Vérifications** : YAML valide pour les 4 fichiers, et `actionlint` (outil d'analyse des workflows GitHub, lancé en Docker) ne trouve **aucune erreur**.
 
-<!-- TODO après la PR : CI + Security verts sur la PR, puis run CD complet (recette + production) vert après fusion -->
+6. O **Résultat (PR #22)** : CI, Security et CD verts sur la PR puis sur `main`. Le run CD complet passe avec les nouveaux droits : `image` (29 s) → `deploy-recette` (19 s) → approbation de `atu0601` → `deploy-production` (13 s), `release` ignoré (pas de tag). Aucun job ne manque de droits.
+   - Dans la capture, les étapes s'appellent maintenant `Run actions/checkout@11d5960…` et `Run docker/login-action@c94ce9f…` : GitHub exécute bien la version **épinglée par SHA**.
+   - Dans les logs du job gitleaks, `persist-credentials: false` apparaît dans les paramètres du checkout, et la section « Removing auth » retire le jeton juste après la récupération du code.
+   ![tp3a-etape5-cd-actions-epinglees](preuves/tp3a-etape5-cd-actions-epinglees.png)
+   - Avertissement restant : « Node.js 20 is deprecated » pour `actions/checkout` v4 et `gitleaks-action` v2. Ces versions tournent sur Node 20, que GitHub abandonne. Il faudra passer aux versions majeures suivantes : c'est justement ce que Dependabot va proposer (étape 6).
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
