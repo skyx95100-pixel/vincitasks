@@ -1,0 +1,91 @@
+name: Rollback production
+
+# Déclencheur
+# Lancement MANUEL : Actions > "Rollback production" > Run workflow,
+# avec la version à restaurer (ex : 1.0.0) en entrée obligatoire.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version à restaurer en production (ex : 1.0.0)"
+        required: true
+        type: string
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+
+    # Step 1) environment production : le job attend l'approbation du reviewer,
+    #         exactement comme un déploiement normal (le retour arrière est
+    #         une action sensible, il doit aussi être validé)
+    environment: production
+
+    # Step 2) permissions minimales : lecture du code et de l'image seulement
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      # Step 3) on récupère le code : on a besoin du dossier scripts/
+      - uses: actions/checkout@v4
+
+      # Step 4) on vérifie que la saisie ressemble à une version (X.Y.Z).
+      #         La valeur passe par env: (et pas collée dans le script) pour
+      #         éviter qu'une saisie piégée soit exécutée comme une commande.
+      - name: Vérification de la version saisie
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Version invalide : '$VERSION' (format attendu : 1.0.0)"; exit 1
+          fi
+
+      # Step 5) connexion à ghcr.io
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Step 6) on tire l'image ghcr.io/<depot>:<version>
+      #         Si le tag n'existe pas, on échoue avec un message clair
+      #         (et on ne touche pas à ce qui tourne déjà en production).
+      #         On garde l'image dans IMAGE pour les étapes suivantes.
+      - name: Récupération de l'image
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          IMAGE="${REGISTRY}/${GITHUB_REPOSITORY,,}:${VERSION}"
+          if ! docker pull "$IMAGE"; then
+            echo "::error::L'image $IMAGE n'existe pas : retour arrière impossible"
+            exit 1
+          fi
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      # Step 7) on déploie cette version (même script que le déploiement normal)
+      - name: Déploiement
+        run: bash scripts/deploy.sh production "$IMAGE"
+
+      # Step 8) test de fumée : /health doit renvoyer la version restaurée
+      - name: Test de fumée
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash scripts/smoke-test.sh "$VERSION"
+
+      # Step 9) résumé : trace de qui a fait le retour arrière, vers quelle version
+      - name: Résumé du retour arrière
+        env:
+          VERSION: ${{ inputs.version }}
+          AUTHOR: ${{ github.actor }}
+        run: |
+          {
+            echo "## Retour arrière en production"
+            echo "| Champ | Valeur |"
+            echo "|---|---|"
+            echo "| Image | \`${IMAGE}\` |"
+            echo "| Version restaurée | ${VERSION} |"
+            echo "| Déclenché par | ${AUTHOR} |"
+          } >> "$GITHUB_STEP_SUMMARY"
