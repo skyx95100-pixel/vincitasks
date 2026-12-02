@@ -22,13 +22,14 @@ jobs:
     steps:
       # fetch-depth: 0 : on récupère tout l'historique (pas seulement le dernier
       # commit), sinon gitleaks ne verrait pas les secrets des anciens commits
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       # gitleaks lit automatiquement le fichier .gitleaksignore à la racine
       # (empreintes des secrets déjà révoqués)
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # même version de gitleaks qu'en local et dans le hook pre-commit :
