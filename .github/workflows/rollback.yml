@@ -66,7 +66,12 @@ jobs:
           echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
 
       # Step 7) on déploie cette version (même script que le déploiement normal)
+      #         avec les secrets de l'environnement "production", comme dans cd.yml
       - name: Déploiement
+        env:
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
+          STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
         run: bash scripts/deploy.sh production "$IMAGE"
 
       # Step 8) test de fumée : /health doit renvoyer la version restaurée
