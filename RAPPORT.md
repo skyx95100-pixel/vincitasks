@@ -617,6 +617,74 @@ L'idée : la partie A a ajouté des contrôles **un par un** (gitleaks, Dependab
 - `bandit` : **échec** (3 alertes Medium : B104, B608, B506, vues à l'étape 1) ;
 - `sca` : **échec**, mais à cause de **pip-audit** (25 failles). Trivy `fs` trouve 13 failles dans `requirements.txt`, mais elles sont toutes **LOW ou MEDIUM** : sous le seuil `HIGH,CRITICAL`, il ne bloque pas. Les deux outils n'utilisent ni les mêmes bases de failles ni le même seuil (pip-audit n'a pas de filtre de sévérité) ;
 - `sast` : vert, avec 6 alertes envoyées dans Code scanning ;
-- `image` : résultat dans le run (scan local de l'image non réalisé).
+- `image` : résultat inconnu avant le run (scan local de l'image non réalisé) → **échec**, voir étape 8.
+
+**Étape 8 – Rendre les contrôles obligatoires**
+
+1. O **Checks obligatoires sur `main`** (Settings › Rulesets › `TheRules` › Require status checks to pass) : `Secrets (gitleaks)`, `Bandit`, `SCA (pip-audit + Trivy)`, `Image (Trivy + SBOM)`. `SAST (Semgrep)` n'est volontairement pas obligatoire (rapport).
+   - **Découverte en le faisant : la liste était vide.** La règle « Require status checks to pass » était cochée depuis le Jour 1, mais **sans aucun check dedans** : la CI (`lint`, `test`) n'a donc jamais été réellement obligatoire. Une PR avec des tests en échec aurait pu être fusionnée.
+   - Avant / après :
+     ![tp3b-etape8-checks-avant](preuves/tp3b-etape8-checks-avant.png)
+     ![tp3b-etape8-checks-requis](preuves/tp3b-etape8-checks-requis.png)
+
+2. O **Lancement sur le code actuel : le workflow échoue**, comme attendu. Sur la PR #37 puis sur `main` après fusion (run du push `Merge pull request #37`) :
+
+   | Job | Résultat |
+   | --- | --- |
+   | `Secrets (gitleaks)` | ✅ |
+   | `SAST (Semgrep)` | ✅ (non bloquant, 6 alertes envoyées dans Code scanning) |
+   | `Bandit` | ❌ |
+   | `SCA (pip-audit + Trivy)` | ❌ |
+   | `Image (Trivy + SBOM)` | ❌ (le SBOM est quand même produit et archivé grâce à `if: always()`) |
+
+   ![tp3b-etape8-pr-checks](preuves/tp3b-etape8-pr-checks.png)
+
+3. **Liste des problèmes détectés**
+
+   **Code de l'application (SAST)**
+
+   | Outil | Règle | Fichier:ligne | Sévérité | Problème |
+   | --- | --- | --- | --- | --- |
+   | Bandit | B104 `hardcoded_bind_all_interfaces` (CWE-605) | `wsgi.py:6` | Medium | `app.run(host="0.0.0.0", debug=True)` : écoute sur toutes les interfaces, mode debug |
+   | Bandit | B608 `hardcoded_sql_expressions` (CWE-89) | `app/routes.py:70` | Medium | requête SQL construite par concaténation avec `q` : injection SQL |
+   | Bandit | B506 `yaml_load` (CWE-20) | `app/routes.py:78` | Medium | `yaml.load(..., Loader=yaml.Loader)` sur des données de l'utilisateur |
+   | Semgrep | `tainted-sql-string` | `app/routes.py:70` | Error | même injection SQL que B608 |
+   | Semgrep | `avoid-pyyaml-load` | `app/routes.py:78` | Error | même problème que B506 |
+   | Semgrep | `avoid_app_run_with_bad_host` | `wsgi.py:6` | Warning | même problème que B104 |
+   | Semgrep | `dependabot-missing-cooldown` | `.github/dependabot.yml:7`, `:16`, `:24` | Warning | pas de délai avant d'adopter une version qui vient de sortir |
+
+   ![tp3b-etape8-bandit-1](preuves/tp3b-etape8-bandit-1.png)
+   ![tp3b-etape8-bandit-2](preuves/tp3b-etape8-bandit-2.png)
+
+   **Dépendances Python (SCA, `pip-audit`)** – 25 lignes dans le rapport, soit **14 failles distinctes** (11 identifiants apparaissent deux fois) dans 4 paquets :
+
+   | Paquet | Version | Identifiants | Corrigé en |
+   | --- | --- | --- | --- |
+   | `werkzeug` | 3.0.3 | PYSEC-2026-1860, -2044, -2045, -2046, -2320, -3417, -4312 | 3.0.6 à 3.1.9 (→ **3.1.9** couvre tout) |
+   | `jinja2` | 3.1.4 | PYSEC-2026-1471, -1472, -1475 | **3.1.6** |
+   | `requests` | 2.31.0 | PYSEC-2026-1872, -1873, -2275 | **2.33.0** |
+   | `flask` | 3.0.3 | PYSEC-2026-2151 | **3.1.3** |
+
+   Trivy (`fs`) sur les mêmes dépendances : **aucune faille HIGH ou CRITICAL** (ses 13 failles sont LOW / MEDIUM). Le job `sca` échoue donc uniquement à cause de pip-audit.
+
+   **Image Docker (Trivy `image`)**
+
+   | Outil | CVE | Composant | Sévérité | Version installée → corrigée |
+   | --- | --- | --- | --- | --- |
+   | Trivy | CVE-2026-124851 | `libzstd1` (paquet Debian 13.8 de l'image de base) | HIGH | `1.5.7+dfsg-1` → `1.5.7+dfsg-1+deb13u1` |
+
+   ![tp3b-etape8-trivy-image](preuves/tp3b-etape8-trivy-image.png)
+
+   **Security › Code scanning** : les 6 alertes Semgrep y apparaissent (outil « Semgrep OSS »), avec leur état (ouverte / corrigée / ignorée). Elles restent visibles d'un run à l'autre, contrairement aux logs.
+
+   ![tp3b-etape8-code-scanning](preuves/tp3b-etape8-code-scanning.png)
+
+**Observations**
+
+- **Bandit et Semgrep trouvent les 3 mêmes failles de code**, avec des niveaux différents (Medium pour Bandit, Error pour Semgrep sur l'injection SQL et `yaml.load`). Semgrep trouve en plus un problème de **configuration** (`dependabot.yml`), car ses règles ne se limitent pas au Python.
+- **pip-audit et Trivy ne sont pas d'accord** sur les mêmes dépendances : pip-audit bloque sur toute faille connue, Trivy filtre à partir de HIGH. Sans pip-audit, le job `sca` serait vert alors que 14 failles corrigeables existent. C'est l'intérêt d'avoir deux outils.
+- **La faille de l'image ne vient pas de notre code** : elle est dans un paquet système de `python:3.12-slim`. Reconstruire l'image avec une base à jour suffit (c'est aussi pour ça qu'on scanne l'image et pas seulement le code, R5).
+- **Effet de bord voulu** : maintenant que ces checks sont obligatoires, **plus aucune PR ne peut être fusionnée** tant que le code n'est pas corrigé, y compris les PR Dependabot (leur run Security échoue aussi). Les problèmes listés ici sont à corriger dans la partie C.
+- Réglage à améliorer : 2 checks sont acceptés de « Any source ». Il vaut mieux choisir « GitHub Actions » pour tous : sinon, n'importe quelle application ayant accès au dépôt pourrait publier un statut vert portant le même nom.
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
