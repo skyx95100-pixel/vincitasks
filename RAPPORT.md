@@ -553,6 +553,30 @@ L'idée : nos dépendances (paquets Python, actions GitHub, image de base Docker
 
    Toutes ont un correctif disponible : au sens de R3, les composants livrés en production ne sont donc **pas conformes** aujourd'hui. Les PR Dependabot sont le moyen de corriger (traitement dans la partie B, consigne : ne pas les fusionner tout de suite).
 
-<!-- TODO après fusion : liste des PR ouvertes par Dependabot (onglet Pull requests / Insights › Dependency graph › Dependabot) + capture -->
+3. O **Résultat** : quelques minutes après la fusion de la PR #24, Dependabot a ouvert **11 PR** (auteur `dependabot[bot]`, étiquette `dependencies`). Sur la capture, on voit les 11 PR avec le résultat de leur CI : 10 vertes (4/4), et la PR Flask en rouge.
+   ![tp3a-etape6-pr-dependabot](preuves/tp3a-etape6-pr-dependabot.png)
+
+   | PR | Écosystème | Mise à jour | Type | CI |
+   | --- | --- | --- | --- | --- |
+   | #31 | pip | `requests` 2.31.0 → 2.34.2 | mineure, **corrige des failles** | ✅ |
+   | #32 | pip | `jinja2` 3.1.4 → 3.1.6 | correctif, **corrige des failles** | ✅ |
+   | #33 | pip | `flask` 3.0.3 → 3.1.3 | mineure, **corrige des failles** | ❌ |
+   | #34 | pip | `ruff` 0.7.4 → 0.17.6 | outil de dev | ✅ |
+   | #35 | pip | `gunicorn` 22.0.0 → 27.0.1 | **majeure** | ✅ |
+   | #25 | github-actions | `docker/build-push-action` 6.19.2 → 7.4.0 | **majeure** | ✅ |
+   | #27 | github-actions | `docker/setup-buildx-action` 3.12.0 → 4.4.1 | **majeure** | ✅ |
+   | #28 | github-actions | `actions/setup-python` 5.6.0 → 7.1.0 | **majeure** | ✅ |
+   | #29 | github-actions | `gitleaks/gitleaks-action` 2.3.9 → 3.0.0 | **majeure** | ✅ |
+   | #30 | github-actions | `docker/metadata-action` 5.10.0 → 6.2.0 | **majeure** | ✅ |
+   | #26 | docker | `python` 3.12-slim → 3.15-slim | **majeure** (version de Python) | ✅ |
+
+   Consigne respectée : **aucune n'est fusionnée** (traitement dans la partie B).
+
+**Observations**
+
+- **La PR Flask (#33) échoue en CI, et c'est normal.** Le log de `pip install` indique `ResolutionImpossible` : Flask 3.1.3 exige Werkzeug ≥ 3.1, mais `requirements.txt` fige `Werkzeug==3.0.3`. Dependabot met à jour **un paquet à la fois** et ne voit pas que les deux vont ensemble. La CI a fait son travail : elle bloque une mise à jour qui aurait cassé l'installation. Solution : mettre à jour Flask et Werkzeug dans la même PR, ou regrouper les mises à jour (`groups:` dans `dependabot.yml`).
+- **Werkzeug, le paquet le plus vulnérable (11 failles), n'a pas de PR.** Par défaut, Dependabot ouvre **au maximum 5 PR par écosystème** (`open-pull-requests-limit: 5`). `pip` et `github-actions` en ont exactement 5 chacun : les autres mises à jour (Werkzeug, mais aussi `actions/checkout` qui provoque l'avertissement Node.js 20) attendent qu'une place se libère. Pistes : augmenter la limite, regrouper les mises à jour, ou activer **Dependabot security updates** (désactivé sur le dépôt), qui ouvre des PR dédiées aux failles en priorité.
+- **CI verte ≠ mise à jour sans risque.** 9 PR sur 11 sont des versions **majeures**, qui peuvent changer le comportement. Exemple : la PR #26 passe Python de 3.12 à 3.15 **dans l'image Docker**, mais la CI teste le code avec Python 3.11 et 3.12 : son résultat vert ne dit rien du fonctionnement de l'image en 3.15. Il faut lire les notes de version et vérifier en recette avant de fusionner (R2 : revue humaine).
+
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
