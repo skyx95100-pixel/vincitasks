@@ -1,18 +1,28 @@
 name: Security
 
 # Déclencheurs
-# - pull_request / push sur main : gitleaks analyse les NOUVEAUX commits
-# - workflow_dispatch : lancement manuel, gitleaks analyse TOUT l'historique
+# - push sur main / pull_request vers main : contrôle de chaque modification (R4)
+# - schedule : chaque lundi à 6 h (UTC). De nouvelles failles sont publiées tous
+#   les jours : un code qui ne bouge pas peut devenir vulnérable (R3)
+# - workflow_dispatch : lancement manuel (gitleaks analyse alors tout l'historique)
 on:
-  pull_request:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 6 * * 1"
   workflow_dispatch:
 
 # Moindre privilège : aucun droit par défaut, puis job par job
 permissions: {}
 
+# Les 5 jobs n'ont pas de "needs" : ils tournent EN PARALLÈLE
+
 jobs:
+  # ---------------------------------------------------------------------------
+  # Secrets : gitleaks (étape 4) – bloquant
+  # ---------------------------------------------------------------------------
   secrets:
     name: Secrets (gitleaks)
     runs-on: ubuntu-latest
@@ -39,3 +49,138 @@ jobs:
           # pas de commentaire automatique sur la PR : évite de donner
           # pull-requests: write au job (le résultat reste visible dans le run)
           GITLEAKS_ENABLE_COMMENTS: false
+
+  # ---------------------------------------------------------------------------
+  # SAST : Semgrep – NON bloquant (rapport dans Security > Code scanning)
+  # ---------------------------------------------------------------------------
+  sast:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read          # lire le code
+      security-events: write  # envoyer le rapport SARIF dans Code scanning
+    # Le job tourne DANS le conteneur officiel Semgrep (version figée par digest)
+    container:
+      image: semgrep/semgrep:1.187.0@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # Règles Python + règles OWASP Top 10, résultat au format SARIF.
+      # Sans --error, semgrep renvoie 0 même s'il trouve des problèmes :
+      # le job reste vert, c'est voulu (rapport, pas blocage)
+      - name: Analyse Semgrep
+        run: semgrep scan --config p/python --config p/owasp-top-ten --sarif --output semgrep.sarif
+
+      # Envoi du rapport dans l'onglet Security > Code scanning
+      # if: always() : on l'envoie même si l'étape précédente a planté
+      - name: Envoi du rapport SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3.39.5
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+  # ---------------------------------------------------------------------------
+  # Bandit : SAST spécialisé Python – bloquant à partir de la sévérité moyenne (R4)
+  # ---------------------------------------------------------------------------
+  bandit:
+    name: Bandit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      # Version figée : même outil, mêmes règles qu'en local
+      - run: pip install bandit==1.9.4
+      # --severity-level medium : n'échoue que sur Medium et High (pas Low)
+      - run: bandit -r app wsgi.py --severity-level medium
+
+  # ---------------------------------------------------------------------------
+  # SCA : vulnérabilités des dépendances – bloquant (R3)
+  # ---------------------------------------------------------------------------
+  sca:
+    name: SCA (pip-audit + Trivy)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - run: pip install pip-audit==2.10.1
+
+      # pip-audit : compare requirements.txt à la base de failles Python (PyPI / OSV)
+      - name: pip-audit
+        run: pip-audit -r requirements.txt
+
+      # Trivy en mode "fs" : analyse les fichiers du dépôt (requirements.txt...)
+      # if: always() : on lance Trivy même si pip-audit a échoué, pour avoir
+      # les deux rapports dans le même run
+      - name: Trivy (dépendances)
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true   # seulement les failles qui ont un correctif (R3)
+          exit-code: "1"         # le job échoue s'il en trouve
+
+  # ---------------------------------------------------------------------------
+  # Image : scan de l'image Docker + SBOM – bloquant (R5, R6)
+  # ---------------------------------------------------------------------------
+  image:
+    name: Image (Trivy + SBOM)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # On construit l'image localement (pas de push) pour l'analyser
+      - name: Build de l'image
+        run: docker build -t vincitasks:scan .
+
+      # Scan de l'image : paquets du système (Debian) + paquets Python
+      - name: Trivy (image)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: vincitasks:scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      # SBOM (inventaire des composants) au format CycloneDX (R6)
+      # if: always() : l'inventaire est produit même si le scan a échoué
+      # (c'est justement utile pour analyser ce qui pose problème)
+      - name: SBOM CycloneDX
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: vincitasks:scan
+          format: cyclonedx
+          output: sbom.cdx.json
+          skip-setup-trivy: true   # Trivy est déjà installé par l'étape précédente
+
+      # Archivage du SBOM 90 jours (R10 : preuves conservées au moins 90 jours)
+      - name: Archivage du SBOM
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom-cyclonedx
+          path: sbom.cdx.json
+          retention-days: 90
