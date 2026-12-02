@@ -403,4 +403,60 @@ Le chemin d'un secret : `Settings › Environments › production` → `env:` du
 
 **Bilan de l'étape 3 :** le code ne contient plus de secret (R1 pour le code actuel), les secrets sont rangés dans un coffre et lisibles seulement par le job de production approuvé (R7), et ils n'apparaissent jamais en clair dans les logs. Reste à traiter : les anciens secrets sont toujours dans l'**historique** Git, ce qui fait l'objet de l'étape 4.
 
+**Étape 4 – gitleaks en CI et en pre-commit**
+
+L'idée : bloquer les secrets **à deux endroits**. Sur le poste du développeur (pre-commit, avant même le commit) et dans le pipeline (CI, au cas où quelqu'un n'a pas installé le hook).
+
+1. O **`.github/workflows/security.yml`**, job `secrets` (le job du sujet, avec quelques ajouts) :
+   - déclenché sur chaque PR, sur `main` et à la main (`workflow_dispatch`) ;
+   - `permissions: {}` pour le workflow, puis seulement `contents: read` + `pull-requests: read` pour le job (moindre privilège, R7) ;
+   - `fetch-depth: 0` : récupère **tout l'historique**. Sans ça, le checkout ne prend que le dernier commit et gitleaks ne verrait pas les anciens secrets ;
+   - `GITLEAKS_ENABLE_COMMENTS: false` : pas de commentaire automatique sur la PR, donc pas besoin de donner `pull-requests: write` au job.
+
+2. **Le job échoue-t-il alors qu'on a retiré les secrets ?** **Oui** dès que gitleaks analyse tout l'historique. À l'étape 3, on a retiré les secrets du code **actuel**, mais les anciens commits (`d4426c0` pour `config.py`, `c451a5a` pour la clé SSH) contiennent toujours les valeurs. gitleaks lit les commits un par un : pour lui, le secret a fuité, même s'il n'est plus dans la dernière version. C'est exactement ce que dit R1 (« ni dans l'historique »).
+   - Remarque : sur une PR ou un push, gitleaks-action n'analyse que les **nouveaux** commits, donc il ne retrouverait pas ces anciens secrets. C'est le lancement manuel (`workflow_dispatch`) qui analyse tout l'historique.
+   - En local, `gitleaks git` trouvait bien les 2 fuites (étape 1).
+
+   **Solution : `.gitleaksignore`.** On ne réécrit pas l'historique (décision de l'étape 2). On déclare donc les secrets **révoqués**, avec leur empreinte (champ `Fingerprint` de gitleaks = `commit:fichier:règle:ligne`) et la date de révocation :
+   ```
+   # Clé privée SSH commitée par erreur au Jour 1. Révoquée le 2026-12-02
+   c451a5a9a04777acb07c6159e79f0d8a0d279b94:github:private-key:1
+
+   # STORAGE_SECRET_ACCESS_KEY écrite en dur dans app/config.py. Révoquée le 2026-12-02
+   d4426c06d5fd7f4169555977c07fe8a9a9d0d34e:app/config.py:generic-api-key:10
+   ```
+   - On ignore une **empreinte** précise (ce commit, ce fichier, cette ligne), pas une règle entière : si le même type de secret réapparaît ailleurs, il sera quand même détecté.
+   - Ce fichier doit rester court et chaque ligne doit être justifiée : c'est la trace de la dérogation (R8).
+   - J'ai aussi **supprimé du dépôt** les fichiers `github` et `github.pub` (la clé SSH du Jour 1) : ils étaient encore présents dans la dernière version.
+   - Vérification en local : `gitleaks git` → **no leaks found**.
+
+   <!-- TODO capture : run "Security" lancé à la main (workflow_dispatch) vert -->
+
+3. O **`.pre-commit-config.yaml`** avec le hook officiel gitleaks (version `v8.30.0`, la même qu'en local), puis `pre-commit install` (ça crée `.git/hooks/pre-commit`).
+   - Test : un fichier contenant un faux jeton `ghp_` suivi de 36 caractères, ajouté avec `git add`, puis `git commit` → **commit refusé** :
+     ```
+     Detect hardcoded secrets.................................................Failed
+     - hook id: gitleaks
+     RuleID:      github-pat
+     WRN leaks found: 1
+     ```
+   - Le secret ne quitte jamais le poste : c'est la protection la plus tôt possible.
+   - Limite : le hook est **local**. Un développeur qui ne fait pas `pre-commit install`, ou qui utilise `git commit --no-verify`, le contourne. C'est pour ça qu'on garde aussi le job en CI.
+
+   <!-- TODO capture : commit refusé par le hook -->
+
+4. O **Secret scanning et Push protection** (Settings › Advanced Security) : **déjà activés**. GitHub les active par défaut sur les dépôts publics. Vérifié avec l'API : `secret_scanning: enabled`, `secret_scanning_push_protection: enabled`.
+   - Secret scanning : GitHub analyse le dépôt et alerte s'il reconnaît un vrai jeton (GitHub, AWS…).
+   - Push protection : GitHub **refuse le push** s'il contient un jeton connu. C'est une 3e barrière, côté serveur, qu'on ne peut pas contourner avec `--no-verify`.
+
+   <!-- TODO capture : Settings › Advanced Security avec Secret Protection + Push protection activés -->
+
+**Bilan : 3 barrières contre les secrets**
+
+| Où | Outil | Quand | Contournable ? |
+| --- | --- | --- | --- |
+| Poste du développeur | pre-commit + gitleaks | avant le commit | oui (`--no-verify`, hook pas installé) |
+| GitHub (serveur) | Push protection | au push | difficile (il faut justifier le contournement dans GitHub) |
+| Pipeline | job `secrets` (gitleaks-action) | à chaque PR / push, et à la demande sur tout l'historique | non : la CI est obligatoire pour fusionner (si on l'ajoute aux checks requis) |
+
 ## Jour 4 – DAST, non-régression, performance du pipeline

@@ -1,0 +1,36 @@
+name: Security
+
+# Déclencheurs
+# - pull_request / push sur main : gitleaks analyse les NOUVEAUX commits
+# - workflow_dispatch : lancement manuel, gitleaks analyse TOUT l'historique
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Moindre privilège : aucun droit par défaut, puis job par job
+permissions: {}
+
+jobs:
+  secrets:
+    name: Secrets (gitleaks)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read        # lire le code et l'historique
+      pull-requests: read   # lister les commits de la PR
+    steps:
+      # fetch-depth: 0 : on récupère tout l'historique (pas seulement le dernier
+      # commit), sinon gitleaks ne verrait pas les secrets des anciens commits
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # gitleaks lit automatiquement le fichier .gitleaksignore à la racine
+      # (empreintes des secrets déjà révoqués)
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # pas de commentaire automatique sur la PR : évite de donner
+          # pull-requests: write au job (le résultat reste visible dans le run)
+          GITLEAKS_ENABLE_COMMENTS: false
