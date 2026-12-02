@@ -526,4 +526,33 @@ L'idée : un workflow est du code qui tourne avec des droits sur le dépôt (jet
    ![tp3a-etape5-cd-actions-epinglees](preuves/tp3a-etape5-cd-actions-epinglees.png)
    - Avertissement restant : « Node.js 20 is deprecated » pour `actions/checkout` v4 et `gitleaks-action` v2. Ces versions tournent sur Node 20, que GitHub abandonne. Il faudra passer aux versions majeures suivantes : c'est justement ce que Dependabot va proposer (étape 6).
 
+**Étape 6 – Dependabot**
+
+L'idée : nos dépendances (paquets Python, actions GitHub, image de base Docker) vieillissent et des failles y sont découvertes chaque semaine. Personne ne pense à vérifier à la main : Dependabot le fait pour nous et **ouvre une PR** pour chaque mise à jour. La PR passe par la CI (tests, gitleaks) et par la revue, comme n'importe quelle modification (R2). C'est ce qui permet de respecter R3 (pas de vulnérabilité haute/critique corrigeable en production) dans la durée.
+
+1. O **`.github/dependabot.yml`** : 3 écosystèmes, vérification **hebdomadaire**, à la racine du dépôt (`directory: /`) :
+
+   | Écosystème | Ce qu'il surveille | Préfixe des commits |
+   | --- | --- | --- |
+   | `pip` | `requirements.txt` et `requirements-dev.txt` | `chore(deps)` |
+   | `github-actions` | les `uses:` des 4 workflows | `chore(ci)` |
+   | `docker` | les `FROM python:3.12-slim` du `Dockerfile` | `chore(docker)` |
+
+   - Les préfixes rendent les PR Dependabot faciles à repérer dans l'historique.
+   - Pour `github-actions`, les actions sont épinglées par SHA (étape 5) : Dependabot met à jour **le SHA et le commentaire `# vX.Y.Z`** ensemble. Épinglage et mises à jour ne s'opposent donc pas.
+   - Dependabot lit sa configuration sur la **branche par défaut** : il ne démarre qu'une fois le fichier fusionné dans `main`.
+
+2. **À quoi s'attendre ?** Avant d'activer Dependabot, j'ai lancé `pip-audit -r requirements.txt` : **25 vulnérabilités connues dans 4 paquets**.
+
+   | Paquet | Version actuelle | Vulnérabilités | Corrigé à partir de |
+   | --- | --- | --- | --- |
+   | `werkzeug` | 3.0.3 | 11 | 3.0.6 → 3.1.9 |
+   | `jinja2` | 3.1.4 | 6 | 3.1.5 / 3.1.6 |
+   | `requests` | 2.31.0 | 6 | 2.32.0 → 2.33.0 |
+   | `flask` | 3.0.3 | 2 | 3.1.3 |
+
+   Toutes ont un correctif disponible : au sens de R3, les composants livrés en production ne sont donc **pas conformes** aujourd'hui. Les PR Dependabot sont le moyen de corriger (traitement dans la partie B, consigne : ne pas les fusionner tout de suite).
+
+<!-- TODO après fusion : liste des PR ouvertes par Dependabot (onglet Pull requests / Insights › Dependency graph › Dependabot) + capture -->
+
 ## Jour 4 – DAST, non-régression, performance du pipeline
