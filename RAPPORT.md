@@ -59,6 +59,8 @@ L'image slim est environ 8 fois plus petite : elle se télécharge plus vite, se
 - Étapes : Buildx, connexion à `ghcr.io` avec le `GITHUB_TOKEN` (aucun secret à écrire en clair), calcul des tags avec `docker/metadata-action` (`sha` + `semver`), puis build et push avec `docker/build-push-action`, en passant `APP_VERSION`.
 - Le cache de build est activé (`cache-from: type=gha` et `cache-to: type=gha,mode=max`).
 - Fusion faite via une PR (la CI est passée).
+- Preuve que **chaque fusion dans `main` produit une image** : après la fusion de la PR #15 (commit `0c94f06`), GHCR contient l'image `sha-0c94f06` avec son digest `sha256:2b1fdcea…a551fe`. Le tag `sha-xxxxxxx` permet de retrouver le commit exact d'où vient l'image.
+  ![tp2a-etape3-image-sha-ghcr](preuves/tp2a-etape3-image-sha-ghcr.png)
 
 **Étape 4 – Première version**
 
