@@ -1,0 +1,29 @@
+# Dependabot : vérifie chaque semaine si nos dépendances ont une nouvelle version
+# (ou une faille connue) et ouvre une PR pour la mettre à jour.
+# Les PR passent par la CI et la revue comme n'importe quelle modification.
+version: 2
+updates:
+  # Dépendances Python : requirements.txt et requirements-dev.txt à la racine
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "chore(deps)"
+
+  # Actions GitHub utilisées dans .github/workflows/ (épinglées par SHA :
+  # Dependabot met à jour le SHA ET le commentaire de version)
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "chore(ci)"
+
+  # Image de base du Dockerfile (python:3.12-slim)
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "chore(docker)"
