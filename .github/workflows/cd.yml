@@ -16,6 +16,9 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
+# Moindre privilège : aucun droit par défaut, chaque job déclare les siens
+permissions: {}
+
 jobs:
   image:
     runs-on: ubuntu-latest
@@ -38,15 +41,15 @@ jobs:
 
     steps:
       # Step 1) on récupère le code du dépôt (Dockerfile, app/, wsgi.py, ...)
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # Step 2) on installe Buildx : indispensable pour le cache de build (type=gha)
-      - uses: docker/setup-buildx-action@v3
-
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       # Step 3) on se connecte à ghcr.io
       #         - username : l'utilisateur qui a déclenché le workflow
       #         - password : le GITHUB_TOKEN fourni automatiquement (pas de secret à créer)
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -57,7 +60,7 @@ jobs:
       #         - type=semver,pattern={{version}} -> 1.2.3 (uniquement sur un tag v1.2.3)
       - name: Calcul des tags
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
@@ -73,7 +76,7 @@ jobs:
       #         - id: build     -> permet de lire steps.build.outputs.digest à l'étape 6
       - name: Build et push
         id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           push: true
@@ -115,10 +118,11 @@ jobs:
 
     steps:
       # Step 4) on récupère le code : on a besoin du dossier scripts/
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # Step 5) on se connecte à ghcr.io pour pouvoir tirer l'image
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -130,12 +134,16 @@ jobs:
       #         "bash scripts/..." : le droit d'exécution n'est pas conservé par Git
       #         sous Windows, donc on appelle bash explicitement.
       - name: Déploiement
-        run: bash scripts/deploy.sh recette "${{ needs.image.outputs.image }}"
+        env:
+          IMAGE: ${{ needs.image.outputs.image }}
+        run: bash scripts/deploy.sh recette "$IMAGE"
 
       # Step 7) test de fumée : on appelle /health et on vérifie que la version
       #         renvoyée est bien celle attendue (needs.image.outputs.version)
       - name: Test de fumée
-        run: bash scripts/smoke-test.sh "${{ needs.image.outputs.version }}"
+        env:
+          VERSION: ${{ needs.image.outputs.version }}
+        run: bash scripts/smoke-test.sh "$VERSION"
 
   # ---------------------------------------------------------------------------
   # Job 3 : déploiement en PRODUCTION (après approbation manuelle)
@@ -158,9 +166,10 @@ jobs:
 
     steps:
       # Step 4) code (scripts/) puis connexion à ghcr.io, comme en recette
-      - uses: actions/checkout@v4
-
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -175,10 +184,13 @@ jobs:
           SECRET_KEY: ${{ secrets.SECRET_KEY }}
           STORAGE_ACCESS_KEY_ID: ${{ secrets.STORAGE_ACCESS_KEY_ID }}
           STORAGE_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_SECRET_ACCESS_KEY }}
-        run: bash scripts/deploy.sh production "${{ needs.image.outputs.image }}"
+          IMAGE: ${{ needs.image.outputs.image }}
+        run: bash scripts/deploy.sh production "$IMAGE"
 
       - name: Test de fumée
-        run: bash scripts/smoke-test.sh "${{ needs.image.outputs.version }}"
+        env:
+          VERSION: ${{ needs.image.outputs.version }}
+        run: bash scripts/smoke-test.sh "$VERSION"
 
       # Step 6) résumé de déploiement : écrit dans $GITHUB_STEP_SUMMARY, il s'affiche
       #         sur la page du run (traçabilité : quoi, quelle version, quel commit,
@@ -220,8 +232,9 @@ jobs:
 
     steps:
       # Step 4) checkout : la commande "gh" a besoin de connaître le dépôt
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # Step 5) création de la release
       #         - $GITHUB_REF_NAME   : nom du tag (ex : v1.1.0)
       #         - --generate-notes   : GitHub écrit les notes à partir des PR fusionnées
