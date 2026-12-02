@@ -456,8 +456,11 @@ L'idée : bloquer les secrets **à deux endroits**. Sur le poste du développeur
      ```
    - Le secret ne quitte jamais le poste : c'est la protection la plus tôt possible.
    - Limite : le hook est **local**. Un développeur qui ne fait pas `pre-commit install`, ou qui utilise `git commit --no-verify`, le contourne. C'est pour ça qu'on garde aussi le job en CI.
+   - À l'inverse, un commit **sans** secret passe normalement : le hook affiche `Detect hardcoded secrets....Passed` et le commit est créé (ici, le commit de correction `0c3078d`). Le hook ne gêne donc pas le travail normal.
+     ![tp3a-etape4-hook-passed](preuves/tp3a-etape4-hook-passed.png)
 
-   <!-- TODO capture : commit refusé par le hook -->
+   - Capture du commit refusé : le hook affiche `Failed`, la règle `github-pat`, et le jeton est masqué (`REDACTED`). Le commit n'est pas créé.
+     ![tp3a-etape4-hook-refus](preuves/tp3a-etape4-hook-refus.png)
 
 4. O **Secret scanning et Push protection** (Settings › Advanced Security) : **déjà activés**. GitHub les active par défaut sur les dépôts publics. Vérifié avec l'API : `secret_scanning: enabled`, `secret_scanning_push_protection: enabled`.
    - Secret scanning : GitHub analyse le dépôt et alerte s'il reconnaît un vrai jeton (GitHub, AWS…).
