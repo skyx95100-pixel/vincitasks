@@ -3,3 +3,4 @@
 10049	IGNORE	(Non-Storable Content)
 10063	WARN	(Permissions Policy Header Not Set)
 90004	FAIL	(Cross-Origin-Resource-Policy Header Missing or Invalid)
+10055	FAIL	(CSP: Failure to Define Directive with No Fallback)
