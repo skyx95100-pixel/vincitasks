@@ -22,6 +22,9 @@ def test_en_tetes_de_securite_sur_chaque_reponse(client, methode, url, corps, st
 
     assert resp.status_code == statut
     assert resp.headers.get("X-Content-Type-Options") == "nosniff"
-    assert "default-src 'none'" in resp.headers.get("Content-Security-Policy", "")
+    csp = resp.headers.get("Content-Security-Policy", "")
+    # base-uri, frame-ancestors et form-action ne se replient pas sur default-src (ZAP 10055)
+    for directive in ("default-src", "base-uri", "frame-ancestors", "form-action"):
+        assert f"{directive} 'none'" in csp
     assert resp.headers.get("Cache-Control") == "no-store"
     assert resp.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
