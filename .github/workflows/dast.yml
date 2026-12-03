@@ -12,11 +12,18 @@ on:
 
 permissions: {}
 
+# Une nouvelle exécution déclenchée à la main annule la précédente. Les scans lancés par
+# workflow_run (après le CD) ne sont pas annulés, pour conserver la preuve.
+concurrency:
+  group: dast-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+
 jobs:
   zap:
     name: DAST (ZAP baseline)
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -27,8 +34,17 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      # Cache en lecture seule rempli par le CD sur main : on évite de reconstruire
+      # les couches apt-get et pip à chaque scan.
       - name: Construction de l'image
-        run: docker build -t vincitasks:dast .
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          load: true
+          tags: vincitasks:dast
+          cache-from: type=gha
 
       # Recette simulée sur le runner, avec les scripts du jour 2
       - name: Démarrage de l'application
