@@ -52,7 +52,7 @@ jobs:
 
       - name: Attente de l'application et tâche de test
         run: |
-          bash scripts/smoke-test.sh 0.0.0-dev
+          bash scripts/smoke-test.sh dev
           curl -fsS -X POST http://localhost:8000/tasks \
             -H "Content-Type: application/json" \
             -d '{"title": "Tâche créée pour le scan DAST"}'
