@@ -17,6 +17,12 @@ on:
 # Moindre privilège : aucun droit par défaut, puis job par job
 permissions: {}
 
+# Sur une PR, une nouvelle exécution annule la précédente. Sur main et sur le scan planifié,
+# on laisse les exécutions aller au bout pour ne pas perdre de preuve.
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Les 5 jobs n'ont pas de "needs" : ils tournent EN PARALLÈLE
 
 jobs:
@@ -26,6 +32,7 @@ jobs:
   secrets:
     name: Secrets (gitleaks)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read        # lire le code et l'historique
       pull-requests: read   # lister les commits de la PR
@@ -56,6 +63,7 @@ jobs:
   sast:
     name: SAST (Semgrep)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read          # lire le code
       security-events: write  # envoyer le rapport SARIF dans Code scanning
@@ -88,6 +96,7 @@ jobs:
   bandit:
     name: Bandit
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -108,6 +117,7 @@ jobs:
   sca:
     name: SCA (pip-audit + Trivy)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -142,16 +152,26 @@ jobs:
   image:
     name: Image (Trivy + SBOM)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-
-      # On construit l'image localement (pas de push) pour l'analyser
-      - name: Build de l'image
-        run: docker build -t vincitasks:scan .
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      # Cache en lecture seule : il est rempli par le job « Image Docker » du CD sur main.
+      # Le scan d'image réutilise ainsi les couches apt-get et pip au lieu de les reconstruire.
+      # Le scan planifié reconstruit tout, sans cache : Trivy voit les correctifs Debian récents.
+      - id: build
+        name: Construction de l'image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          load: true
+          tags: vincitasks:scan
+          cache-from: type=gha
+          no-cache: ${{ github.event_name == 'schedule' }}
 
       # Scan de l'image : paquets du système (Debian) + paquets Python
       - name: Trivy (image)

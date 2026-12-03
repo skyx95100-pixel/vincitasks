@@ -8,6 +8,11 @@ on:
   push:
     branches: [main]
     tags: ["v*.*.*"]
+    # Une fusion de documentation ne redéploie pas. Les filtres de chemin ne
+    # s'appliquent pas aux tags : un tag v*.*.* déclenche toujours le CD.
+    paths-ignore:
+      - "**.md"
+      - "captures/**"
 
 # Variables communes à tout le workflow
 # Step 1) REGISTRY : on utilise la registry GitHub (GHCR) : ghcr.io
@@ -22,6 +27,7 @@ permissions: {}
 jobs:
   image:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     # Sorties du job : c'est ainsi qu'on passe des valeurs aux jobs suivants
     # (lues avec needs.image.outputs.<nom>)
@@ -106,6 +112,7 @@ jobs:
     # Step 1) needs : attend la fin du job "image" et permet de lire ses sorties
     needs: image
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     # Step 2) environment : rattache le job à l'environnement "recette" créé dans
     #         Settings > Environments (règles de branches, historique des déploiements)
@@ -153,6 +160,7 @@ jobs:
     #         (si la recette échoue, la production n'est jamais proposée)
     needs: [image, deploy-recette]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     # Step 2) environment "production" : GitHub met le job en pause jusqu'à ce que
     #         le reviewer obligatoire (atu0601) approuve. Prevent self-review
@@ -224,6 +232,7 @@ jobs:
     #         il ne tourne que pour les tags qui commencent par "v"
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     # Step 3) permissions : contents: write est nécessaire pour créer la release
     #         (c'est le seul job qui a le droit d'écrire dans le dépôt)

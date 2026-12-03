@@ -15,6 +15,17 @@ updates:
       default-days: 7
     commit-message:
       prefix: "chore(deps)"
+    # Les paquets Pallets dépendent les uns des autres (Flask 3.1 exige Werkzeug >= 3.1) :
+    # ils sont proposés dans une seule PR, sinon chaque PR isolée échoue à l'installation.
+    groups:
+      pallets:
+        patterns:
+          - "flask"
+          - "werkzeug"
+          - "jinja2"
+          - "itsdangerous"
+          - "click"
+          - "markupsafe"
 
   # Actions GitHub utilisées dans .github/workflows/ (épinglées par SHA :
   # Dependabot met à jour le SHA ET le commentaire de version)

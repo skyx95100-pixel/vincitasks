@@ -20,6 +20,7 @@ permissions: {}
 jobs:
   rollback:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     # Step 1) environment production : le job attend l'approbation du reviewer,
     #         exactement comme un déploiement normal (le retour arrière est

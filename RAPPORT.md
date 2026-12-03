@@ -786,3 +786,89 @@ Après les étapes 9 et 10, il ne reste **aucune** vulnérabilité HIGH/CRITICAL
 **Bilan** : 9 règles sur 10 ont un contrôle automatisé, **R9 n'est pas couverte**. Les principaux risques résiduels : le scan d'image et le SBOM ne sont pas liés à l'image réellement publiée (R5, R6), Semgrep ne bloque pas (R4), et la révocation des secrets reste manuelle (R1).
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
+
+## LE JOUR 4 A ÉTÉ FAIT SUR LE REPO DE NICOLAS .C ! [LIEN ICI](https://github.com/Phrast/vincitasks)
+
+Les commits du jour 4 ont ensuite été reportés dans ce dépôt par `git cherry-pick -x` (auteurs d'origine conservés) :
+
+| Partie | Fichiers |
+|---|---|
+| DAST (OWASP ZAP) et décisions | `.github/workflows/dast.yml`, `zap-rules.tsv` |
+| En-têtes de sécurité et CSP, non-régression | `app/__init__.py`, `tests/test_en_tetes.py` |
+| IAST | `tests/test_iast.py` |
+| Analyse de cause : groupe Dependabot `pallets` | `.github/dependabot.yml` |
+| Performance du pipeline (timeouts, concurrence, cache Docker, scan planifié sans cache) | `.github/workflows/*.yml` |
+| Indicateurs DORA | `scripts/dora.py` |
+| Captures | `captures/jour4-*.png` |
+
+### IAST
+
+`tests/test_iast.py` surveille le « puits » SQL pendant l'exécution des tests fonctionnels :
+
+- **Puits instrumenté :** `routes.get_db` est remplacé par `SondeConnexion`, qui intercepte chaque appel à `execute()`.
+- **Marqueur :** `ZZTAINTZZ` est envoyé par trois routes : création (`POST /tasks`), recherche (`GET /tasks/search`) et import YAML (`POST /tasks/import`).
+- **Flux :** si le marqueur apparaît **dans le texte SQL**, et non dans les paramètres liés, l'entrée utilisateur a été concaténée dans la requête : c'est une injection possible.
+
+| Code testé | Résultat | Détail |
+|---|---|---|
+| Code de départ (`445bee7`, dans un `git worktree`) | **1 failed, 2 passed** | Seule la recherche échoue : `SELECT * FROM tasks WHERE title LIKE '%ZZTAINTZZ%'` |
+| Code corrigé au jour 3 | **3 passed** | La recherche utilise `LIKE ?` avec `f"%{q}%"` en paramètre lié |
+
+![IAST en échec sur le code de départ](captures/jour4-iast-echec.png)
+
+![IAST au vert sur le code corrigé](captures/jour4-iast-succes.png)
+
+Le fichier passe ruff, et la CI l'exécute avec les autres tests, sans modifier le workflow.
+
+#### Ce que ce test ne peut pas détecter
+
+| Limite | Exemple dans VinciTasks | Outil adapté |
+|---|---|---|
+| Failles sans flux de données vers le SQL | `yaml.load` du code de départ : le puits est le constructeur YAML, pas `execute()` | SAST |
+| Configuration | `debug=True`, écoute sur `0.0.0.0` | SAST, revue |
+| Secret écrit en dur | `app/config.py` du code de départ | gitleaks |
+| CVE des dépendances | versions vulnérables de Flask ou de Werkzeug | SCA |
+| En-têtes manquants | `X-Content-Type-Options`, CSP | DAST |
+| Routes non appelées et autres puits | `executescript`, `executemany`, requêtes faites dans `db.py` | couverture, SAST |
+| Marqueur transformé | encodé, tronqué, changé de casse ; injection de second ordre | IAST avec suivi de taint |
+| Logique et autorisation | pas d'authentification ; tâche accessible par son identifiant (IDOR) | revue, pentest |
+
+Ce test est une **non-régression ciblée** sur l'injection SQL. Il complète le SAST, la SCA et le DAST, mais ne les remplace pas.
+
+### Analyse de cause : PR Dependabot Flask en échec
+
+#### Symptôme
+
+- **PR :** #29 `chore(deps): bump flask from 3.0.3 to 3.1.3`, ouverte par Dependabot le 2026-12-02.
+- **Workflow :** CI, run `46896297546`. Le job **Lint (ruff)** échoue à l'étape `pip install -r requirements-dev.txt` ; les jobs **Tests** ne s'exécutent pas. Le workflow Sécurité du même commit est vert.
+- **Message :**
+
+  ```
+  ERROR: Cannot install -r requirements.txt (line 1) and Werkzeug==3.0.3 because these package versions have conflicting dependencies.
+  The conflict is caused by:
+      The user requested Werkzeug==3.0.3
+      flask 3.1.3 depends on werkzeug>=3.1.0
+  ERROR: ResolutionImpossible
+  ```
+
+![Échec CI de la PR Dependabot Flask](captures/jour4-echec-analyse.png)
+
+Dependabot a fermé la PR (« Looks like flask is up-to-date now ») après le commit `c9c6c64`, qui a mis à jour à la main Flask 3.1.3, Werkzeug 3.1.9 et Jinja2 3.1.6 ensemble.
+
+#### Composant défaillant
+
+**Dépendance**, ou plus précisément la configuration de leur mise à jour (`.github/dependabot.yml`). Le code applicatif n'est pas en cause.
+
+#### Cinq pourquoi
+
+1. **Pourquoi la CI échoue-t-elle ?** pip ne peut pas résoudre les dépendances : Flask 3.1.3 exige Werkzeug ≥ 3.1, alors que `requirements.txt` épingle `Werkzeug==3.0.3`.
+2. **Pourquoi Werkzeug n'a-t-il pas été mis à jour en même temps ?** Dependabot ouvre une PR **par paquet** : la PR Flask ne modifie que la ligne `Flask==`.
+3. **Pourquoi Dependabot travaille-t-il paquet par paquet ?** C'est son comportement par défaut, et `dependabot.yml` ne définissait aucun `groups:`.
+4. **Pourquoi est-ce bloquant ici ?** Les versions sont épinglées exactement (`==`) : les paquets Pallets (Flask, Werkzeug, Jinja2, itsdangerous, click, MarkupSafe) doivent évoluer ensemble.
+5. **Pourquoi ne l'a-t-on pas anticipé ?** Au jour 3, Dependabot a été configuré pour le rythme et le `cooldown`, pas pour les liens entre paquets. **Cause principale : la configuration de Dependabot ne tient pas compte des dépendances entre les paquets épinglés.**
+
+#### Correction appliquée et contrôle ajouté
+
+- **Correction :** commit `c9c6c64`, qui met à jour Flask et Werkzeug ensemble. La CI repasse au vert.
+- **Contrôle ajouté :** un groupe `pallets` dans `.github/dependabot.yml`. Les paquets liés arrivent désormais dans **une seule PR**, testée en bloc par la CI.
+- **Ce qui ne change pas :** la CI reste obligatoire sur les PR Dependabot. Une combinaison incompatible serait encore bloquée avant `main` : l'échec a eu lieu sur la PR, jamais en production.
