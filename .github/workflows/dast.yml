@@ -1,0 +1,71 @@
+name: DAST
+
+# Test de sécurité dynamique (R9) : OWASP ZAP analyse l'application en fonctionnement
+on:
+  # Après chaque exécution du CD ; le job vérifie qu'elle a réussi.
+  # Exception zizmor justifiée : le CD ne tourne que sur main et les tags, jamais sur une PR
+  # externe ; ce job ne lit ni code ni artefact du run déclencheur, n'a aucun secret.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [CD]
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  zap:
+    name: DAST (ZAP baseline)
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      # Image ZAP « stable » du 2026-11-29, épinglée par digest
+      ZAP_IMAGE: ghcr.io/zaproxy/zaproxy:stable@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Construction de l'image
+        run: docker build -t vincitasks:dast .
+
+      # Recette simulée sur le runner, avec les scripts du jour 2
+      - name: Démarrage de l'application
+        run: bash scripts/deploy.sh recette vincitasks:dast
+
+      - name: Attente de l'application et tâche de test
+        run: |
+          bash scripts/smoke-test.sh 0.0.0-dev
+          curl -fsS -X POST http://localhost:8000/tasks \
+            -H "Content-Type: application/json" \
+            -d '{"title": "Tâche créée pour le scan DAST"}'
+
+      # -I : les règles WARN ne font pas échouer le job, seules les règles FAIL le bloquent
+      - name: Scan baseline OWASP ZAP
+        run: |
+          chmod a+w "$PWD"
+          docker run --rm --network host -v "$PWD:/zap/wrk:rw" "$ZAP_IMAGE" \
+            zap-baseline.py -t http://localhost:8000/tasks -c zap-rules.tsv \
+            -r zap-rapport.html -J zap-rapport.json -I
+
+      - name: Résumé des alertes
+        if: always() && hashFiles('zap-rapport.json') != ''
+        run: |
+          {
+            echo "## Alertes ZAP (commit ${GITHUB_SHA::7})"
+            echo ""
+            echo "| Règle | Alerte | Risque (confiance) | Occurrences |"
+            echo "|---|---|---|---|"
+            jq -r '.site[].alerts[] | "| \(.pluginid) | \(.name) | \(.riskdesc) | \(.count) |"' zap-rapport.json
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Archivage du rapport ZAP
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rapport-zap
+          path: |
+            zap-rapport.html
+            zap-rapport.json
+          retention-days: 90
