@@ -1,13 +1,13 @@
 # Étape 1 : build
 # On installe les dépendances dans /install (pas dans le système)
 # Step 1, on utilise l'image python:3.12-slim pour du build. Step 2, on copie le requirement. Step 3, on installe les dépendances 
-FROM python:3.12-slim AS build
+FROM python:3.13-slim AS build
 COPY requirements.txt .
 RUN pip install --prefix=/install -r requirements.txt
 
 # Étape 2 : image finale
 # on utilise juste une même image python
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 # Argument de build, recopié dans une variable d'environnement du même nom
 # Step 1) on définis pour le moment a la mano l'app verison. 
